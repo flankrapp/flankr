@@ -18,8 +18,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flankr_speech::LocalTime;
-use libflankr_proto::common::{self, methods, protocols};
-use libflankr_proto::{Id, Incoming, Notification, Request, Response};
+use libflankr::core::{Core, CoreEvent, Routed};
+use libflankr_proto::common::{self, methods};
+use libflankr_proto::{ErrorObject, Id, Incoming, Notification, Request};
+// The tests answer requests with it; `core` reads the responses now.
+#[cfg(test)]
+use libflankr_proto::Response;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -1103,27 +1107,15 @@ pub enum Speaker {
     Gemini,
 }
 
-/// What the driver must do.
-// `Event::AgentView` is the large one (its subagents, the subagents plan,
-// step 4); boxing it would change the public type.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum Output {
-    /// Give this event to the app.
-    Event(Event),
-    /// Send this request to the daemon.
-    Send(Request),
-    /// Close the connection, for this reason, and reconnect later.
-    Close(String),
-    /// Remove the active remote `id`: close the connection, delete its
-    /// state directory, key and record, and give [`Event::RemoteRemoved`]
-    /// with `daemon` (plan 20261028_01, decision 22).
-    Remove { id: RemoteId, daemon: bool },
-    /// Offline: connect again now, not after the backoff (a refresh).
-    Reconnect,
-    /// Send this notification to the daemon (`terminal.ack`).
-    Notify(Notification),
-}
+/// What the driver must do: libflankr's `Output` with this crate's
+/// [`Event`]s (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md,
+/// decision 10). `Event(Event)` gives an event to the app, `Send` a
+/// request to the daemon, `Close` closes the connection to reconnect
+/// later, `Remove { id, daemon }` removes the active remote and gives
+/// [`Event::RemoteRemoved`] with `daemon` (plan 20261028_01, decision 22),
+/// `Reconnect` connects again now, and `Notify` sends a notification
+/// (`terminal.ack`).
+pub type Output = libflankr::Output<Event>;
 
 /// Notices held at most, the oldest dropped beyond it (decision 4).
 pub const NOTICE_CAP: usize = 8;
@@ -1344,7 +1336,6 @@ pub fn stopped_sentence(names: &[String]) -> String {
 /// What a request we sent was, so its response can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
-    Hello,
     Turn(u64),
     Interrupt,
     ConfirmReply(u64),
@@ -1613,12 +1604,13 @@ impl Dictating {
 /// daemon's local socket, and pairs when given [`Input::Pair`].
 #[derive(Debug)]
 pub struct State {
-    client: String,
+    /// The connection: the `client` label, request ids, the replies
+    /// awaited, the server's name and what it offers
+    /// (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, decision 11).
+    core: Core<Sent>,
     link: Link,
     session_id: Option<String>,
-    next_request: i64,
     next_turn: u64,
-    sent: HashMap<Id, Sent>,
     turn: Option<Turn>,
     /// Pending confirmations, the one being asked first.
     confirms: VecDeque<Confirmation>,
@@ -1708,9 +1700,6 @@ pub struct State {
     follow: bool,
     /// The settings screen's toggles (plan 20261024_02).
     settings: Settings,
-    /// What the daemon's `[llm]` makes available, as last told; both, from
-    /// a daemon that does not say (plan 20261027_02, decision 7).
-    llm: wire::LlmInfo,
     /// A `link.unpair` for the active remote is on its way, since this
     /// time.
     unpairing: Option<(Duration, RemoteId)>,
@@ -1738,10 +1727,9 @@ pub struct State {
     paste_after_arm: Option<(String, Option<String>, Vec<u8>)>,
     /// The drawer is shown ([`Input::DrawerShown`]).
     drawer: bool,
-    /// The server's name, vocabulary and terminal mode from the last
-    /// `hello`, and the last retry delay: given again by
-    /// [`State::replay`].
-    server_name: String,
+    /// The vocabulary from the last `hello` and the last retry delay:
+    /// given again by [`State::replay`], with the server's name kept in
+    /// `core`.
     vocabulary: Vec<String>,
     retry_in_ms: u32,
     /// The daemon's plugins, as last told (plan 20261028_04).
@@ -2318,12 +2306,10 @@ impl State {
         State {
             terminals,
             paste_after_arm: None,
-            client: client.into(),
+            core: Core::new(client),
             link: Link::Offline,
             session_id: None,
-            next_request: 1,
             next_turn: 1,
-            sent: HashMap::new(),
             turn: None,
             confirms: VecDeque::new(),
             turn_confirms: HashSet::new(),
@@ -2367,7 +2353,6 @@ impl State {
             view: None,
             follow: false,
             settings: Settings::default(),
-            llm: wire::LlmInfo::available(),
             unpairing: None,
             choosing: None,
             dinged: HashSet::new(),
@@ -2376,7 +2361,6 @@ impl State {
             cache_shown: 0,
             refresh: None,
             drawer: false,
-            server_name: String::new(),
             vocabulary: Vec::new(),
             retry_in_ms: 0,
             plugins: Vec::new(),
@@ -2558,28 +2542,16 @@ impl State {
     /// connection: this client's, with no session to continue, and the
     /// state left as it was (plan 20261028_01, decision 10).
     pub fn hello_request(&self) -> Request {
-        let params = wire::HelloParams {
-            protocol: protocols::COMPANION.to_string(),
-            version: wire::VERSION,
-            client: self.client.clone(),
-            session_id: None,
-        };
-        Request::new(Id::Number(1), methods::HELLO, params)
+        self.core.probe_hello_request()
     }
 
     /// A connection was made: say `hello`.
     pub fn connected(&mut self) -> Vec<Output> {
         self.link = Link::Greeting;
-        self.sent.clear();
+        self.core.connected();
         self.blobs.connected();
         self.last_heard = self.now;
         self.ping_sent = None;
-        let params = wire::HelloParams {
-            protocol: protocols::COMPANION.to_string(),
-            version: wire::VERSION,
-            client: self.client.clone(),
-            session_id: self.session_id.clone(),
-        };
         let mut out = Vec::new();
         // A new connection answers nothing of the last one's.
         if let Some((_, id, pane_id, _, cancel)) = self.choosing.take() {
@@ -2591,7 +2563,8 @@ impl State {
                 None,
             )));
         }
-        out.push(self.request(methods::HELLO, params, Sent::Hello));
+        let hello = self.core.hello_request(self.session_id.as_deref());
+        out.push(Output::Send(hello));
         out
     }
 
@@ -2611,10 +2584,10 @@ impl State {
         let mut events = Vec::new();
         if self.online() {
             events.push(Event::Connected {
-                server: self.server_name.clone(),
+                server: self.core.server().to_string(),
             });
             events.push(Event::Vocabulary(self.vocabulary.clone()));
-            events.push(Event::Llm(self.llm.clone()));
+            events.push(Event::Llm(self.llm().clone()));
         } else {
             events.push(Event::Disconnected {
                 retry_in_ms: self.retry_in_ms,
@@ -2789,7 +2762,7 @@ impl State {
 
     /// What the daemon's `[llm]` makes available, as last told.
     pub fn llm(&self) -> &wire::LlmInfo {
-        &self.llm
+        &self.core.capabilities().llm
     }
 
     /// The daemon's plugins, as last told: empty before the first `hello`
@@ -2801,12 +2774,13 @@ impl State {
     /// Whether a general agent turn may start: the user's toggle is on and
     /// the daemon offers one (plan 20261027_02, decisions 8 and 9).
     pub fn general_agent(&self) -> bool {
-        self.settings.general_agent && self.llm.general_agent
+        self.settings.general_agent && self.llm().general_agent
     }
 
-    /// The daemon said what `[llm]` makes available.
-    fn set_llm(&mut self, llm: wire::LlmInfo, out: &mut Vec<Output>) {
-        if self.llm != llm {
+    /// The daemon said what `[llm]` makes available, `before` what it had
+    /// said; `core` keeps it.
+    fn set_llm(&mut self, before: &wire::LlmInfo, llm: wire::LlmInfo, out: &mut Vec<Output>) {
+        if *before != llm {
             log::info!(
                 "llm: general agent {}, summaries {}{}",
                 llm.general_agent,
@@ -2817,8 +2791,7 @@ impl State {
                     .unwrap_or_default()
             );
         }
-        let lost = self.llm.general_agent && !llm.general_agent;
-        self.llm = llm.clone();
+        let lost = before.general_agent && !llm.general_agent;
         // A general agent prompt being dictated has nowhere to go.
         if lost && self.dictation.as_ref().is_some_and(|d| d.general_agent) {
             self.clear_dictation(out);
@@ -2845,7 +2818,7 @@ impl State {
         let mut out = Vec::new();
         self.link = Link::Offline;
         self.retry_in_ms = retry_in_ms;
-        self.sent.clear();
+        self.core.disconnected();
         // Plugin calls waiting for their answer get none: they are
         // cancelled, so the device half is not left waiting.
         for (ns, id) in std::mem::take(&mut self.plugin_waiting) {
@@ -4522,7 +4495,7 @@ impl State {
             && let Some((request, id, pane_id, _, cancel)) = self.choosing.take()
         {
             log::warn!("choice.answer or choice.cancel: no answer in time");
-            self.sent.remove(&request);
+            self.core.forget(&request);
             out.push(event(choice_not_done(
                 cancel,
                 id,
@@ -5475,12 +5448,16 @@ impl State {
         // Anything from the daemon shows the link is alive.
         self.last_heard = self.now;
         self.ping_sent = None;
-        match message {
-            Incoming::Response(response) => self.response(response, &mut out),
-            Incoming::Notification(note) => self.notification(note, &mut out),
-            Incoming::Request(request) => {
-                log::warn!("ignoring a request from the daemon: {}", request.method);
+        // What `[llm]` offered before this message, which `core` keeps.
+        let llm = self.llm().clone();
+        match self.core.incoming(message) {
+            Routed::Handled(events) => {
+                for e in events {
+                    self.core_event(e, &llm, &mut out);
+                }
             }
+            Routed::Reply { tag, result } => self.response(tag, result, &mut out),
+            Routed::Notification(note) => self.notification(note, &mut out),
         }
         self.show_cards(&mut out);
         // Speech held for voice input goes once it ends (plan 20261023_02,
@@ -5650,18 +5627,84 @@ impl State {
         out.push(self.request(wire::methods::TURN_START, params, Sent::Turn(id)));
     }
 
-    fn response(&mut self, response: Response, out: &mut Vec<Output>) {
-        let Some(sent) = response.id.as_ref().and_then(|id| self.sent.remove(id)) else {
-            log::warn!("a response to no request of ours: {:?}", response.id);
-            return;
+    /// What `core` handled: `hello` and `server.capabilities`, as they
+    /// were handled here; `llm` is what `[llm]` offered before.
+    fn core_event(&mut self, e: CoreEvent, llm: &wire::LlmInfo, out: &mut Vec<Output>) {
+        match e {
+            CoreEvent::Hello(hello) => self.hello(*hello, llm, out),
+            CoreEvent::HelloRefused(error) => {
+                let message = format!("{} ({})", error.message, error.code);
+                out.push(event(Event::Error(format!("hello refused: {message}"))));
+                out.push(Output::Close(message));
+            }
+            CoreEvent::HelloUnreadable(e) => {
+                let message = format!("a bad hello result: {e}");
+                out.push(event(Event::Error(message.clone())));
+                out.push(Output::Close(message));
+            }
+            CoreEvent::Capabilities(c) => {
+                // `terminal` is always sent while offered: none is none.
+                let acts = self.terminals.update(|b| b.set_info(c.terminal));
+                self.terminal_acts(acts, out);
+                if let Some(new) = c.llm {
+                    self.set_llm(llm, new, out);
+                }
+                if let Some(plugins) = c.plugins {
+                    self.set_plugins(plugins, out);
+                }
+                if let Some(blob) = c.blob {
+                    self.blobs.capabilities(blob, self.now, out);
+                }
+            }
+        }
+    }
+
+    /// `hello` was answered: the connection is up.
+    fn hello(&mut self, hello: wire::HelloResult, llm: &wire::LlmInfo, out: &mut Vec<Output>) {
+        self.link = Link::Online;
+        if hello.session_id.is_some() {
+            self.session_id = hello.session_id;
+        }
+        self.vocabulary = hello.vocabulary.clone();
+        out.push(event(Event::Connected {
+            server: hello.server,
+        }));
+        out.push(event(Event::Vocabulary(hello.vocabulary)));
+        // What `[llm]` offers; an older daemon's is both.
+        let new = hello.llm.unwrap_or_else(wire::LlmInfo::available);
+        self.set_llm(llm, new, out);
+        // The plugins; an older daemon has none.
+        self.set_plugins(hello.plugins.unwrap_or_default(), out);
+        // Binary transfers, if offered: uploads waiting start.
+        self.blobs.hello(hello.blob, self.now, out);
+        // The terminal mode, if offered: what was open opens again (plan
+        // 20261027_07, step 4).
+        let acts = self.terminals.update(|b| b.set_info(hello.terminal));
+        self.terminal_acts(acts, out);
+        // The connection's options start off: say read aloud's.
+        self.send_options(out);
+        // herdr's focus, for the dictation mode's target.
+        self.ask_list(out);
+        // An open view subscribes again, from what it holds.
+        self.subscribe(out);
+    }
+
+    /// The answer to one of this client's requests, routed by `core`.
+    fn response(&mut self, sent: Sent, result: Result<Value, ErrorObject>, out: &mut Vec<Output>) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.response_error(sent, error, out);
+                return;
+            }
         };
-        if let Some(error) = response.error {
+        self.response_result(sent, result, out);
+    }
+
+    fn response_error(&mut self, sent: Sent, error: ErrorObject, out: &mut Vec<Output>) {
+        {
             let message = format!("{} ({})", error.message, error.code);
             match sent {
-                Sent::Hello => {
-                    out.push(event(Event::Error(format!("hello refused: {message}"))));
-                    out.push(Output::Close(message));
-                }
                 Sent::PluginCall { ns, id } => {
                     log::info!("plugin.call {ns}: {message}");
                     if let Some(id) = id {
@@ -5856,9 +5899,10 @@ impl State {
                     self.show_dictation(out);
                 }
             }
-            return;
         }
-        let result = response.result.unwrap_or(Value::Null);
+    }
+
+    fn response_result(&mut self, sent: Sent, result: Value, out: &mut Vec<Output>) {
         match sent {
             Sent::TerminalOpen(session) => {
                 let acts = match parse::<common::TerminalOpenResult>(result) {
@@ -5927,42 +5971,6 @@ impl State {
                 }
                 out.push(event(Event::Plugins(self.plugins.clone())));
             }
-            Sent::Hello => match parse::<wire::HelloResult>(result) {
-                Ok(hello) => {
-                    self.link = Link::Online;
-                    if hello.session_id.is_some() {
-                        self.session_id = hello.session_id;
-                    }
-                    self.server_name = hello.server.clone();
-                    self.vocabulary = hello.vocabulary.clone();
-                    out.push(event(Event::Connected {
-                        server: hello.server,
-                    }));
-                    out.push(event(Event::Vocabulary(hello.vocabulary)));
-                    // What `[llm]` offers; an older daemon's is both.
-                    let llm = hello.llm.unwrap_or_else(wire::LlmInfo::available);
-                    self.set_llm(llm, out);
-                    // The plugins; an older daemon has none.
-                    self.set_plugins(hello.plugins.unwrap_or_default(), out);
-                    // Binary transfers, if offered: uploads waiting start.
-                    self.blobs.hello(hello.blob, self.now, out);
-                    // The terminal mode, if offered: what was open opens
-                    // again (plan 20261027_07, step 4).
-                    let acts = self.terminals.update(|b| b.set_info(hello.terminal));
-                    self.terminal_acts(acts, out);
-                    // The connection's options start off: say read aloud's.
-                    self.send_options(out);
-                    // herdr's focus, for the dictation mode's target.
-                    self.ask_list(out);
-                    // An open view subscribes again, from what it holds.
-                    self.subscribe(out);
-                }
-                Err(e) => {
-                    let message = format!("a bad hello result: {e}");
-                    out.push(event(Event::Error(message.clone())));
-                    out.push(Output::Close(message));
-                }
-            },
             Sent::Turn(id) => match parse::<wire::TurnResult>(result) {
                 Ok(r) => {
                     let stopped = r.interrupted.into_iter().map(|i| i.spoken).collect();
@@ -6671,23 +6679,6 @@ impl State {
                     out.push(event(Event::Vocabulary(v.vocabulary)));
                 }
             }
-            wire::methods::SERVER_CAPABILITIES => {
-                if let Some(c) = parse_or_log::<wire::ServerCapabilities>(note) {
-                    // `terminal` is always sent while offered: none is
-                    // none.
-                    let acts = self.terminals.update(|b| b.set_info(c.terminal));
-                    self.terminal_acts(acts, out);
-                    if let Some(llm) = c.llm {
-                        self.set_llm(llm, out);
-                    }
-                    if let Some(plugins) = c.plugins {
-                        self.set_plugins(plugins, out);
-                    }
-                    if let Some(blob) = c.blob {
-                        self.blobs.capabilities(blob, self.now, out);
-                    }
-                }
-            }
             wire::methods::PLUGIN_RESULT => {
                 if let Some(r) = parse_or_log::<wire::PluginResult>(note) {
                     let key = (r.ns.clone(), r.id);
@@ -6924,12 +6915,12 @@ impl State {
     /// nothing asked, when it cannot be made: offline, the daemon makes no
     /// summaries, or spoken output (read aloud) is off (item 4).
     fn ask_catch_up(&mut self, said: Option<common::SaidInput>, out: &mut Vec<Output>) -> bool {
-        if !self.online() || !self.llm.summaries || !self.read_aloud {
+        if !self.online() || !self.llm().summaries || !self.read_aloud {
             log::info!(
                 "speech.catch_up: not asked ({}); the held speech is said as it is",
                 if !self.online() {
                     "offline"
-                } else if !self.llm.summaries {
+                } else if !self.llm().summaries {
                     "no summaries"
                 } else {
                     "read aloud is off"
@@ -7264,10 +7255,7 @@ impl State {
     }
 
     fn request(&mut self, method: &str, params: impl serde::Serialize, sent: Sent) -> Output {
-        let id = Id::Number(self.next_request);
-        self.next_request += 1;
-        self.sent.insert(id.clone(), sent);
-        Output::Send(Request::new(id, method, params))
+        Output::Send(self.core.request(method, params, sent))
     }
 }
 

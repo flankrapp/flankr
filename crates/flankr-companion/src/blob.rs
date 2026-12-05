@@ -2,7 +2,7 @@
 //! (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, step 5). The
 //! items public here before the move, and only those, are re-exported.
 //!
-//! [`Blobs`] here is the state's handle on libflankr's, with the same
+//! `Blobs` here is the state's handle on libflankr's, with the same
 //! methods as before: each turns libflankr's [`BlobOutput`]s into this
 //! crate's [`Event`]s, one for one (decision 9).
 
