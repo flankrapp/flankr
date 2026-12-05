@@ -5549,3 +5549,22 @@ departures needed to make the plan work, recorded under Rule 1.7:
    dev-dependencies, for the moved tests. flankr-companion no longer
    depends on `png` and `rqrr` (step 2), and has `base64` and `redb` as
    dev-dependencies only (step 4), since only its tests use them now.
+
+## 2026-12-05 18:17 EST — libflankr, step 5: small departures
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 5
+(decision 9). Recorded under Rule 1.7:
+
+1. **`BlobOutput`'s variants are the events' own.** Decision 9 says each
+   variant's fields are exactly those of the matching `Event`, which
+   wins over the names in its sketch: `Started { id, ns, session,
+   request }`, `Progress { id, done, size }`, `ImageReady { n }`,
+   `FileReady { id, path, mime, name, size }`, `Failed { id, code, line }`
+   and `Attachments`. Two are added, `Blob(Option<BlobInfo>)` and
+   `Error(String)`, because `Blobs` also gives the companion's
+   `Event::Blob` and `Event::Error`. `Send(Request)` is left out:
+   `Blobs` sends only binary, through `take`, never a JSON-RPC request.
+2. **`Blobs` is public in libflankr, with `Default`,** since decision
+   11's `Core::blobs()` hands it out. flankr-companion maps its outputs
+   through a crate-private wrapper with the old methods, so `client.rs`
+   does not change until step 6.
