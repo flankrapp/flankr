@@ -15,14 +15,24 @@
 //! no answer in [`PING_WAIT`] the connection is closed, to be made again.
 //! The clock comes in as data, through [`tick`](Core::tick).
 //!
-//! Plugin calls, terminals and binary transfers come here in later rounds
-//! of the plan's step 6.
+//! It keeps the daemon's plugins and the plugin calls awaiting their
+//! `plugin.result` (plan 20261028_04): [`plugin_call`](Core::plugin_call)
+//! and [`plugin_set_enabled`](Core::plugin_set_enabled) make the requests,
+//! and their answers, `plugin.result` and `plugin.notify` come back as
+//! [`CoreEvent`]s.
+//!
+//! Terminals and binary transfers come here in later rounds of the plan's
+//! step 6.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use libflankr_proto::common::{PingParams, methods, protocols};
-use libflankr_proto::companion::{self, HelloParams, HelloResult, LlmInfo, ServerCapabilities};
+use libflankr_proto::companion::{
+    self, HelloParams, HelloResult, LlmInfo, PluginCall, PluginInfo, PluginNotify, PluginResult,
+    PluginSetEnabledParams, PluginSetEnabledResult, ServerCapabilities,
+};
+use libflankr_proto::envelope::codes;
 use libflankr_proto::{ErrorObject, Id, Incoming, Notification, Request};
 use serde_json::Value;
 
@@ -56,6 +66,15 @@ enum Link {
 enum Sent<T> {
     Hello,
     Ping,
+    /// `plugin.call` to `ns`, with the device's `id` if it has one.
+    PluginCall {
+        ns: String,
+        id: Option<u64>,
+    },
+    /// `plugin.set_enabled` of `ns`.
+    PluginSetEnabled {
+        ns: String,
+    },
     Session(T),
 }
 
@@ -86,8 +105,18 @@ pub enum CoreEvent {
     /// connection.
     HelloUnreadable(String),
     /// `server.capabilities`: what the daemon offers changed. Kept in
-    /// [`Core::capabilities`].
+    /// [`Core::capabilities`], and its plugins in [`Core::plugins`].
     Capabilities(ServerCapabilities),
+    /// A line to show: a refused `plugin.set_enabled`.
+    Error(String),
+    /// The daemon's plugins, as they now stand: after
+    /// `plugin.set_enabled`, written or refused.
+    Plugins(Vec<PluginInfo>),
+    /// A plugin call's answer, by its `ns` and `id`: the plugin's, the
+    /// daemon's refusal, or `CANCELLED` when the connection closed first.
+    PluginResult(PluginResult),
+    /// A plugin's notification during a call.
+    PluginNotify(PluginNotify),
 }
 
 /// What the daemon offers, as last told by `hello` or
@@ -134,6 +163,11 @@ pub struct Core<T> {
     ping_sent: Option<Duration>,
     /// How long the ping in `ping_sent` may go unanswered.
     ping_wait: Duration,
+    /// The daemon's plugins, as last told (plan 20261028_04).
+    plugins: Vec<PluginInfo>,
+    /// The plugin calls with an `id` sent on this connection whose
+    /// `plugin.result` has not come, as `(ns, id)`.
+    plugin_waiting: Vec<(String, u64)>,
 }
 
 impl<T> Core<T> {
@@ -150,6 +184,8 @@ impl<T> Core<T> {
             last_heard: Duration::ZERO,
             ping_sent: None,
             ping_wait: PING_WAIT,
+            plugins: Vec::new(),
+            plugin_waiting: Vec::new(),
         }
     }
 
@@ -196,7 +232,7 @@ impl<T> Core<T> {
     pub fn forget(&mut self, id: &Id) -> Option<T> {
         match self.sent.remove(id)? {
             Sent::Session(tag) => Some(tag),
-            Sent::Hello | Sent::Ping => None,
+            _ => None,
         }
     }
 
@@ -211,9 +247,87 @@ impl<T> Core<T> {
     }
 
     /// The connection closed: nothing is awaited, and nothing is pinged.
-    pub fn disconnected(&mut self) {
+    /// Plugin calls waiting for their answer get none: they are cancelled,
+    /// so the device half is not left waiting.
+    pub fn disconnected(&mut self) -> Vec<CoreEvent> {
         self.link = Link::Offline;
         self.sent.clear();
+        std::mem::take(&mut self.plugin_waiting)
+            .into_iter()
+            .map(|(ns, id)| {
+                CoreEvent::PluginResult(plugin_error(
+                    ns,
+                    id,
+                    codes::CANCELLED,
+                    "the connection closed",
+                ))
+            })
+            .collect()
+    }
+
+    /// The daemon's plugins, as last told: empty before the first `hello`
+    /// and from a daemon without plugins.
+    pub fn plugins(&self) -> &[PluginInfo] {
+        &self.plugins
+    }
+
+    /// `call` as `plugin.call`, or `Err` when it is refused at once:
+    /// offline, with a malformed `ns` or `method`, or with `params` over
+    /// [`PLUGIN_MAX_BYTES`](companion::PLUGIN_MAX_BYTES) (plan 20261028_04,
+    /// 3.2 items 2 and 3). A call with an `id` is answered as
+    /// [`CoreEvent::PluginResult`], also when refused: the `Err` holds it
+    /// then. One without is answered by nothing.
+    pub fn plugin_call(&mut self, call: PluginCall) -> Result<Request, Vec<CoreEvent>> {
+        let refusal = if self.link != Link::Online {
+            Some((codes::UNAVAILABLE, "not connected to flankr".to_string()))
+        } else if !companion::is_plugin_ns(&call.ns) {
+            Some((codes::INVALID_PARAMS, "a malformed plugin name".to_string()))
+        } else if !companion::is_plugin_method(&call.method) {
+            Some((
+                codes::INVALID_PARAMS,
+                "a malformed plugin method".to_string(),
+            ))
+        } else if serde_json::to_vec(&call.params).map_or(usize::MAX, |b| b.len())
+            > companion::PLUGIN_MAX_BYTES
+        {
+            Some((
+                codes::PLUGIN_TOO_LARGE,
+                "the call's params are over 256 KiB".to_string(),
+            ))
+        } else {
+            None
+        };
+        if let Some((code, message)) = refusal {
+            log::info!("plugin.call {} {}: {message}", call.ns, call.method);
+            return Err(call
+                .id
+                .map(|id| CoreEvent::PluginResult(plugin_error(call.ns, id, code, &message)))
+                .into_iter()
+                .collect());
+        }
+        if let Some(id) = call.id {
+            self.plugin_waiting.push((call.ns.clone(), id));
+        }
+        let sent = Sent::PluginCall {
+            ns: call.ns.clone(),
+            id: call.id,
+        };
+        Ok(self.send(companion::methods::PLUGIN_CALL, call, sent))
+    }
+
+    /// `plugin.set_enabled` of `ns`, or `None` while not connected. Its
+    /// answer comes back as [`CoreEvent::Plugins`], after
+    /// [`CoreEvent::Error`] when it was refused.
+    pub fn plugin_set_enabled(&mut self, ns: &str, enabled: bool) -> Option<Request> {
+        if self.link != Link::Online {
+            return None;
+        }
+        let params = PluginSetEnabledParams {
+            ns: ns.to_string(),
+            enabled,
+        };
+        let sent = Sent::PluginSetEnabled { ns: ns.to_string() };
+        Some(self.send(companion::methods::PLUGIN_SET_ENABLED, params, sent))
     }
 
     /// Something came from the daemon other than a message given to
@@ -310,21 +424,46 @@ impl<T> Core<T> {
                     Sent::Hello => Routed::Handled(vec![self.hello_answered(result)]),
                     // Its answer, as anything heard, ends the wait.
                     Sent::Ping => Routed::Handled(Vec::new()),
+                    Sent::PluginCall { ns, id } => {
+                        Routed::Handled(self.plugin_call_answered(ns, id, result))
+                    }
+                    Sent::PluginSetEnabled { ns } => {
+                        Routed::Handled(self.plugin_set_enabled_answered(&ns, result))
+                    }
                 }
             }
             Incoming::Notification(note) => match note.method.as_str() {
                 companion::methods::SERVER_CAPABILITIES => {
-                    match serde_json::from_value::<ServerCapabilities>(note.params) {
-                        Ok(c) => {
+                    match parse_or_log::<ServerCapabilities>(note) {
+                        Some(c) => {
                             self.set_capabilities(&c);
                             Routed::Handled(vec![CoreEvent::Capabilities(c)])
                         }
-                        Err(e) => {
-                            log::warn!("a bad {} notification: {e}", note.method);
+                        None => Routed::Handled(Vec::new()),
+                    }
+                }
+                companion::methods::PLUGIN_RESULT => {
+                    let Some(r) = parse_or_log::<PluginResult>(note) else {
+                        return Routed::Handled(Vec::new());
+                    };
+                    let key = (r.ns.clone(), r.id);
+                    match self.plugin_waiting.iter().position(|w| *w == key) {
+                        Some(i) => {
+                            self.plugin_waiting.remove(i);
+                            Routed::Handled(vec![CoreEvent::PluginResult(r)])
+                        }
+                        None => {
+                            log::warn!("plugin.result for no call of ours: {} {}", r.ns, r.id);
                             Routed::Handled(Vec::new())
                         }
                     }
                 }
+                companion::methods::PLUGIN_NOTIFY => Routed::Handled(
+                    parse_or_log::<PluginNotify>(note)
+                        .map(CoreEvent::PluginNotify)
+                        .into_iter()
+                        .collect(),
+                ),
                 _ => Routed::Notification(note),
             },
             Incoming::Request(request) => {
@@ -349,6 +488,8 @@ impl<T> Core<T> {
                     terminal: hello.terminal,
                     blob: hello.blob.clone(),
                 };
+                // The plugins; an older daemon has none.
+                self.plugins = hello.plugins.clone().unwrap_or_default();
                 CoreEvent::Hello(Box::new(hello))
             }
             Err(e) => CoreEvent::HelloUnreadable(e.to_string()),
@@ -364,6 +505,84 @@ impl<T> Core<T> {
         }
         if let Some(blob) = &c.blob {
             self.capabilities.blob = Some(blob.clone());
+        }
+        if let Some(plugins) = &c.plugins {
+            self.plugins = plugins.clone();
+        }
+    }
+
+    /// `plugin.call`'s answer: accepted, the plugin's answer follows as
+    /// `plugin.result`; refused, a call with an `id` is answered here.
+    fn plugin_call_answered(
+        &mut self,
+        ns: String,
+        id: Option<u64>,
+        result: Result<Value, ErrorObject>,
+    ) -> Vec<CoreEvent> {
+        let Err(error) = result else {
+            return Vec::new();
+        };
+        log::info!("plugin.call {ns}: {} ({})", error.message, error.code);
+        let Some(id) = id else {
+            return Vec::new();
+        };
+        self.plugin_waiting.retain(|w| !(w.0 == ns && w.1 == id));
+        vec![CoreEvent::PluginResult(PluginResult {
+            ns,
+            id,
+            result: None,
+            error: Some(error),
+        })]
+    }
+
+    /// `plugin.set_enabled`'s answer: the list as written, or as it was
+    /// with the refusal's line.
+    fn plugin_set_enabled_answered(
+        &mut self,
+        ns: &str,
+        result: Result<Value, ErrorObject>,
+    ) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        match result {
+            Ok(value) => match serde_json::from_value::<PluginSetEnabledResult>(value) {
+                Ok(r) => {
+                    if let Some(p) = self.plugins.iter_mut().find(|p| p.ns == ns) {
+                        p.enabled = r.enabled;
+                    }
+                }
+                Err(e) => log::warn!("a bad plugin.set_enabled result: {e}"),
+            },
+            Err(error) => {
+                log::warn!(
+                    "plugin.set_enabled {ns}: {} ({})",
+                    error.message,
+                    error.code
+                );
+                events.push(CoreEvent::Error(error.message));
+            }
+        }
+        events.push(CoreEvent::Plugins(self.plugins.clone()));
+        events
+    }
+}
+
+/// A refused or cancelled plugin call's answer.
+fn plugin_error(ns: String, id: u64, code: i64, message: &str) -> PluginResult {
+    PluginResult {
+        ns,
+        id,
+        result: None,
+        error: Some(ErrorObject::new(code, message)),
+    }
+}
+
+/// A notification's params, or `None`, logged, when they do not read.
+fn parse_or_log<P: serde::de::DeserializeOwned>(note: Notification) -> Option<P> {
+    match serde_json::from_value(note.params) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("a bad {} notification: {e}", note.method);
+            None
         }
     }
 }
@@ -598,5 +817,134 @@ mod tests {
         let mut core = online_at(secs(0));
         core.disconnected();
         assert!(core.tick::<()>(secs(1000), false).is_empty());
+    }
+
+    const PLANNING: &str = "dev.flankr.plugins.planning";
+
+    fn call(id: Option<u64>, method: &str) -> PluginCall {
+        PluginCall {
+            ns: PLANNING.into(),
+            id,
+            method: method.into(),
+            params: json!({"plan": "x"}),
+            session: Some("w1:p1".into()),
+        }
+    }
+
+    /// Online, with the planning plugin listed, disabled.
+    fn with_plugins() -> Core<()> {
+        let mut core: Core<()> = Core::new("c");
+        core.connected(Duration::ZERO);
+        let hello = core.hello_request(None);
+        let mut result = hello_result();
+        result["plugins"] = json!([{"ns": PLANNING, "name": "Planning", "enabled": false}]);
+        core.incoming(answer(&hello, result));
+        core
+    }
+
+    fn plugin_result(id: u64) -> Notification {
+        Notification::new(
+            companion::methods::PLUGIN_RESULT,
+            json!({"ns": PLANNING, "id": id, "result": {"ok": true}}),
+        )
+    }
+
+    #[test]
+    fn a_plugin_call_is_sent_and_its_result_routed_by_ns_and_id() {
+        let mut core = with_plugins();
+        assert_eq!(core.plugins()[0].ns, PLANNING);
+        let request = core.plugin_call(call(Some(7), "plans.list")).unwrap();
+        assert_eq!(request.method, "plugin.call");
+        assert_eq!(request.params["session"], "w1:p1");
+        // Accepted: nothing yet; the plugin's answer follows.
+        assert_eq!(
+            core.incoming(answer(&request, json!({}))),
+            Routed::Handled(Vec::new())
+        );
+        let Routed::Handled(events) = core.incoming(Incoming::Notification(plugin_result(7)))
+        else {
+            panic!();
+        };
+        assert!(
+            matches!(events.as_slice(), [CoreEvent::PluginResult(r)] if r.id == 7 && r.error.is_none())
+        );
+        // Answered once: a second is for no call of ours.
+        assert_eq!(
+            core.incoming(Incoming::Notification(plugin_result(7))),
+            Routed::Handled(Vec::new())
+        );
+        // A notification passes through.
+        let notify = Notification::new(
+            companion::methods::PLUGIN_NOTIFY,
+            json!({"ns": PLANNING, "method": "progress", "params": {}}),
+        );
+        let Routed::Handled(events) = core.incoming(Incoming::Notification(notify)) else {
+            panic!();
+        };
+        assert!(
+            matches!(events.as_slice(), [CoreEvent::PluginNotify(n)] if n.method == "progress")
+        );
+    }
+
+    #[test]
+    fn a_plugin_call_refused_here_or_by_the_daemon_is_answered() {
+        let mut core = with_plugins();
+        // Malformed: refused at once, answered when it has an id.
+        let Err(events) = core.plugin_call(call(Some(1), "Not A Method")) else {
+            panic!();
+        };
+        assert!(matches!(events.as_slice(),
+            [CoreEvent::PluginResult(r)] if r.error.as_ref().unwrap().code == codes::INVALID_PARAMS));
+        assert_eq!(
+            core.plugin_call(call(None, "Not A Method")),
+            Err(Vec::new())
+        );
+        // The daemon refuses one.
+        let request = core.plugin_call(call(Some(2), "plans.list")).unwrap();
+        let error = ErrorObject::new(-32030, "disabled");
+        let refused = Incoming::Response(Response::err(Some(request.id.clone()), error.clone()));
+        assert_eq!(
+            core.incoming(refused),
+            Routed::Handled(vec![CoreEvent::PluginResult(PluginResult {
+                ns: PLANNING.into(),
+                id: 2,
+                result: None,
+                error: Some(error),
+            })])
+        );
+        // One waiting when the connection closes is cancelled.
+        core.plugin_call(call(Some(3), "plans.list")).unwrap();
+        let events = core.disconnected();
+        assert!(matches!(events.as_slice(),
+            [CoreEvent::PluginResult(r)] if r.id == 3 && r.error.as_ref().unwrap().code == codes::CANCELLED));
+        // Offline: refused at once.
+        let Err(events) = core.plugin_call(call(Some(4), "plans.list")) else {
+            panic!();
+        };
+        assert!(matches!(events.as_slice(),
+            [CoreEvent::PluginResult(r)] if r.error.as_ref().unwrap().code == codes::UNAVAILABLE));
+        assert_eq!(core.plugin_set_enabled(PLANNING, true), None);
+    }
+
+    #[test]
+    fn a_plugin_toggle_gives_the_list_written_or_as_it_was() {
+        let mut core = with_plugins();
+        let on = core.plugin_set_enabled(PLANNING, true).unwrap();
+        assert_eq!(on.params, json!({"ns": PLANNING, "enabled": true}));
+        let Routed::Handled(events) = core.incoming(answer(&on, json!({"enabled": true}))) else {
+            panic!();
+        };
+        assert!(matches!(events.as_slice(), [CoreEvent::Plugins(p)] if p[0].enabled));
+        assert!(core.plugins()[0].enabled);
+        let off = core.plugin_set_enabled(PLANNING, false).unwrap();
+        let refused = Incoming::Response(Response::err(
+            Some(off.id.clone()),
+            ErrorObject::new(-1, "no"),
+        ));
+        let Routed::Handled(events) = core.incoming(refused) else {
+            panic!();
+        };
+        assert!(matches!(events.as_slice(),
+            [CoreEvent::Error(e), CoreEvent::Plugins(p)] if e == "no" && p[0].enabled));
     }
 }
