@@ -1392,15 +1392,6 @@ enum Sent {
     TerminalMouse(String),
     /// `terminal.choice_tap` of this session.
     TerminalChoiceTap(String),
-    /// `plugin.call` to `ns`, with the device's `id` if it has one.
-    PluginCall {
-        ns: String,
-        id: Option<u64>,
-    },
-    /// `plugin.set_enabled` of `ns`.
-    PluginSetEnabled {
-        ns: String,
-    },
     /// `terminal.paste` into this session's terminal, of these images.
     TerminalPaste {
         images: Vec<u8>,
@@ -1717,11 +1708,6 @@ pub struct State {
     /// `core`.
     vocabulary: Vec<String>,
     retry_in_ms: u32,
-    /// The daemon's plugins, as last told (plan 20261028_04).
-    plugins: Vec<wire::PluginInfo>,
-    /// The plugin calls with an `id` sent on this connection whose
-    /// `plugin.result` has not come, as `(ns, id)`.
-    plugin_waiting: Vec<(String, u64)>,
     /// Binary transfers (plan 20261028_05, step 7).
     blobs: crate::blob::Blobs,
     /// A view to keep in the remote's `state.redb`, not yet taken
@@ -2345,8 +2331,6 @@ impl State {
             drawer: false,
             vocabulary: Vec::new(),
             retry_in_ms: 0,
-            plugins: Vec::new(),
-            plugin_waiting: Vec::new(),
             blobs: crate::blob::Blobs::new(),
             keep_view: None,
             last_session: None,
@@ -2584,7 +2568,7 @@ impl State {
             events.push(Event::Blob(Some(blob.clone())));
         }
         // Last, so the app's plugin views follow this remote's list.
-        events.push(Event::Plugins(self.plugins.clone()));
+        events.push(Event::Plugins(self.plugins().to_vec()));
         events
     }
 
@@ -2746,7 +2730,7 @@ impl State {
     /// The daemon's plugins, as last told: empty before the first `hello`
     /// and from a daemon without plugins (plan 20261028_04, 3.10).
     pub fn plugins(&self) -> &[wire::PluginInfo] {
-        &self.plugins
+        self.core.plugins()
     }
 
     /// Whether a general agent turn may start: the user's toggle is on and
@@ -2796,16 +2780,11 @@ impl State {
         let mut out = Vec::new();
         self.link = Link::Offline;
         self.retry_in_ms = retry_in_ms;
-        self.core.disconnected();
-        // Plugin calls waiting for their answer get none: they are
-        // cancelled, so the device half is not left waiting.
-        for (ns, id) in std::mem::take(&mut self.plugin_waiting) {
-            out.push(event(Event::PluginResult(plugin_error(
-                ns,
-                id,
-                libflankr_proto::envelope::codes::CANCELLED,
-                "the connection closed",
-            ))));
+        // Plugin calls waiting for their answer get none: `core` cancels
+        // them, so the device half is not left waiting.
+        let llm = self.llm().clone();
+        for e in self.core.disconnected() {
+            self.core_event(e, &llm, &mut out);
         }
         // A choice answer on its way gets none: the card is told, and its
         // choices stay for another try.
@@ -3168,19 +3147,12 @@ impl State {
             Input::TerminalPasteText(text) => self.terminal_paste(Some(text), Vec::new(), &mut out),
             Input::TerminalPasteImages(images) => self.terminal_paste(None, images, &mut out),
             Input::SetPluginEnabled { ns, enabled } => {
-                if self.online() {
-                    let params = wire::PluginSetEnabledParams {
-                        ns: ns.clone(),
-                        enabled,
-                    };
-                    out.push(self.request(
-                        wire::methods::PLUGIN_SET_ENABLED,
-                        params,
-                        Sent::PluginSetEnabled { ns },
-                    ));
-                } else {
-                    out.push(event(Event::Error("not connected to flankr".to_string())));
-                    out.push(event(Event::Plugins(self.plugins.clone())));
+                match self.core.plugin_set_enabled(&ns, enabled) {
+                    Some(request) => out.push(Output::Send(request)),
+                    None => {
+                        out.push(event(Event::Error("not connected to flankr".to_string())));
+                        out.push(event(Event::Plugins(self.plugins().to_vec())));
+                    }
                 }
             }
         }
@@ -3279,52 +3251,24 @@ impl State {
 
     /// Sends `call` as `plugin.call`, or refuses it at once: offline, with
     /// a malformed `ns` or `method`, or with `params` over the cap (plan
-    /// 20261028_04, 3.2 items 2 and 3). A refused call with an `id` is
-    /// answered as [`Event::PluginResult`] with the error.
+    /// 20261028_04, 3.2 items 2 and 3); `core` decides. A refused call with
+    /// an `id` is answered as [`Event::PluginResult`] with the error.
     fn plugin_call(&mut self, call: wire::PluginCall, out: &mut Vec<Output>) {
-        use libflankr_proto::envelope::codes;
-        let refusal = if !self.online() {
-            Some((codes::UNAVAILABLE, "not connected to flankr".to_string()))
-        } else if !wire::is_plugin_ns(&call.ns) {
-            Some((codes::INVALID_PARAMS, "a malformed plugin name".to_string()))
-        } else if !wire::is_plugin_method(&call.method) {
-            Some((
-                codes::INVALID_PARAMS,
-                "a malformed plugin method".to_string(),
-            ))
-        } else if serde_json::to_vec(&call.params).map_or(usize::MAX, |b| b.len())
-            > wire::PLUGIN_MAX_BYTES
-        {
-            Some((
-                codes::PLUGIN_TOO_LARGE,
-                "the call's params are over 256 KiB".to_string(),
-            ))
-        } else {
-            None
-        };
-        if let Some((code, message)) = refusal {
-            log::info!("plugin.call {} {}: {message}", call.ns, call.method);
-            if let Some(id) = call.id {
-                out.push(event(Event::PluginResult(plugin_error(
-                    call.ns, id, code, &message,
-                ))));
+        match self.core.plugin_call(call) {
+            Ok(request) => out.push(Output::Send(request)),
+            Err(refused) => {
+                let llm = self.llm().clone();
+                for e in refused {
+                    self.core_event(e, &llm, out);
+                }
             }
-            return;
         }
-        if let Some(id) = call.id {
-            self.plugin_waiting.push((call.ns.clone(), id));
-        }
-        let sent = Sent::PluginCall {
-            ns: call.ns.clone(),
-            id: call.id,
-        };
-        out.push(self.request(wire::methods::PLUGIN_CALL, call, sent));
     }
 
-    /// The daemon's plugin list, as told; given as [`Event::Plugins`].
-    fn set_plugins(&mut self, plugins: Vec<wire::PluginInfo>, out: &mut Vec<Output>) {
-        self.plugins = plugins;
-        out.push(event(Event::Plugins(self.plugins.clone())));
+    /// The daemon's plugin list, as told and kept in `core`; given as
+    /// [`Event::Plugins`].
+    fn show_plugins(&mut self, out: &mut Vec<Output>) {
+        out.push(event(Event::Plugins(self.plugins().to_vec())));
     }
 
     /// Closes the open view, if any: its subscription ends, and it is kept
@@ -5620,13 +5564,17 @@ impl State {
                 if let Some(new) = c.llm {
                     self.set_llm(llm, new, out);
                 }
-                if let Some(plugins) = c.plugins {
-                    self.set_plugins(plugins, out);
+                if c.plugins.is_some() {
+                    self.show_plugins(out);
                 }
                 if let Some(blob) = c.blob {
                     self.blobs.capabilities(blob, self.now, out);
                 }
             }
+            CoreEvent::Error(line) => out.push(event(Event::Error(line))),
+            CoreEvent::Plugins(plugins) => out.push(event(Event::Plugins(plugins))),
+            CoreEvent::PluginResult(r) => out.push(event(Event::PluginResult(r))),
+            CoreEvent::PluginNotify(n) => out.push(event(Event::PluginNotify(n))),
         }
     }
 
@@ -5645,7 +5593,7 @@ impl State {
         let new = hello.llm.unwrap_or_else(wire::LlmInfo::available);
         self.set_llm(llm, new, out);
         // The plugins; an older daemon has none.
-        self.set_plugins(hello.plugins.unwrap_or_default(), out);
+        self.show_plugins(out);
         // Binary transfers, if offered: uploads waiting start.
         self.blobs.hello(hello.blob, self.now, out);
         // The terminal mode, if offered: what was open opens again (plan
@@ -5676,23 +5624,6 @@ impl State {
         {
             let message = format!("{} ({})", error.message, error.code);
             match sent {
-                Sent::PluginCall { ns, id } => {
-                    log::info!("plugin.call {ns}: {message}");
-                    if let Some(id) = id {
-                        self.plugin_waiting.retain(|w| !(w.0 == ns && w.1 == id));
-                        out.push(event(Event::PluginResult(wire::PluginResult {
-                            ns,
-                            id,
-                            result: None,
-                            error: Some(error),
-                        })));
-                    }
-                }
-                Sent::PluginSetEnabled { ns } => {
-                    log::warn!("plugin.set_enabled {ns}: {message}");
-                    out.push(event(Event::Error(error.message)));
-                    out.push(event(Event::Plugins(self.plugins.clone())));
-                }
                 Sent::Turn(id) => {
                     out.push(event(Event::Error(message)));
                     self.end_turn(id, "error".to_string(), Vec::new(), out);
@@ -5927,19 +5858,6 @@ impl State {
             Sent::TerminalMouse(session) => {
                 let acts = self.terminals.update(|b| b.mouse_sent(&session, Ok(())));
                 self.terminal_acts(acts, out);
-            }
-            // Handed to the plugin: its answer follows as `plugin.result`.
-            Sent::PluginCall { .. } => {}
-            Sent::PluginSetEnabled { ns } => {
-                match parse::<wire::PluginSetEnabledResult>(result) {
-                    Ok(r) => {
-                        if let Some(p) = self.plugins.iter_mut().find(|p| p.ns == ns) {
-                            p.enabled = r.enabled;
-                        }
-                    }
-                    Err(e) => log::warn!("a bad plugin.set_enabled result: {e}"),
-                }
-                out.push(event(Event::Plugins(self.plugins.clone())));
             }
             Sent::Turn(id) => match parse::<wire::TurnResult>(result) {
                 Ok(r) => {
@@ -6616,23 +6534,6 @@ impl State {
                 if let Some(v) = parse_or_log::<wire::VocabularyChanged>(note) {
                     self.vocabulary = v.vocabulary.clone();
                     out.push(event(Event::Vocabulary(v.vocabulary)));
-                }
-            }
-            wire::methods::PLUGIN_RESULT => {
-                if let Some(r) = parse_or_log::<wire::PluginResult>(note) {
-                    let key = (r.ns.clone(), r.id);
-                    match self.plugin_waiting.iter().position(|w| *w == key) {
-                        Some(i) => {
-                            self.plugin_waiting.remove(i);
-                            out.push(event(Event::PluginResult(r)));
-                        }
-                        None => log::warn!("plugin.result for no call of ours: {} {}", r.ns, r.id),
-                    }
-                }
-            }
-            wire::methods::PLUGIN_NOTIFY => {
-                if let Some(n) = parse_or_log::<wire::PluginNotify>(note) {
-                    out.push(event(Event::PluginNotify(n)));
                 }
             }
             methods::TERMINAL_CLOSED => {
