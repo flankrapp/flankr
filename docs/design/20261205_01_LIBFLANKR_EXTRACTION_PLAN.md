@@ -1,7 +1,7 @@
 ---
 title: Extracting libflankr, a client library any flankr client can use, from flankr-companion
 date: 2026-12-05
-status: Draft
+status: In implementation
 covers:
   - "A new crate in this repository, crates/libflankr (package
     `libflankr`, 0.1.0), consumable as a git dependency: the client side
@@ -452,3 +452,10 @@ without a change to their source.
   channels and `Hello` versioning. LSP remoting waits for it, on the
   owner's instruction of 2026-12-05 ("hold off on lsp until the
   hardline link protocol"), and is then planned on its channels.
+
+## Amendment — 2026-12-05 17:59 EST: approved by the owner; implementation started, and this document is now immutable
+
+The owner approved this plan on 2026-12-05 ("approve and implement, in
+another subagent on a main-desktop branch"). Implementation starts with
+step 1, on the branch `main-desktop`. From now on this document changes
+only by amendments, on the owner's explicit instruction (Rule 1.5).

@@ -5495,3 +5495,18 @@ departures, recorded under Rule 1.7:
 
 No app version bump and no `apps/UPDATES.md` entry: the APK still says
 0.8.2.
+
+## 2026-12-05 17:59 EST — Extract libflankr, a client library any flankr client can use
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, approved by
+the owner. A new crate, `crates/libflankr` (0.1.0), takes the client
+code of flankr-companion that is not about voice or the phone's screens:
+the net thread, keys and remotes, the pairing input reader, the
+per-remote store, the terminal and transfer client halves, and the
+connection-level part of `client::State` as `Core`, behind a
+`Session` trait. flankr-companion keeps its public API through
+re-exports and wrappers and takes a patch bump to 0.8.17 at the end. The
+wire, the daemon and the app's version do not change. Work is on the
+branch `main-desktop`, in nine steps of one libflankr commit and one
+flankr-companion commit each. LSP remoting is not part of it and waits
+for libhardline's link-protocol plan.
