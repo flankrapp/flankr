@@ -19,6 +19,8 @@
 //!
 //! Its own modules:
 //!
+//! - [`core`]: the connection's state, [`core::Core`].
+//! - [`output`]: what a client's state asks its driver to do, [`Output`].
 //! - [`blob`]: binary transfers, the client's half, [`blob::Blobs`].
 //! - [`keys`]: the key store and the list of paired remotes.
 //! - [`remote_state`]: what a client keeps per remote.
@@ -31,7 +33,11 @@ pub use libflankr_term;
 pub use libhardline;
 
 pub mod blob;
+pub mod core;
 pub mod keys;
+pub mod output;
 pub mod remote_state;
 pub mod scan;
 pub mod terminal;
+
+pub use output::Output;
