@@ -25,15 +25,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
 log = "0.4"
-# FileKeyStore's key files and the QR code's data URL are base64.
-base64 = "0.22"
 # The default device name is the hostname.
 libc = "0.2"
-# Each remote's state.redb (plan 20261028_01, decisions 14-18): pure
-# Rust, no native dependencies; pinned to one exact version.
-redb = "=4.4.0"
 
 [dev-dependencies]
+# tests/link.rs writes key files and the QR code's data URL in base64.
+base64 = "0.22"
+# tests/remote_state_fixture.rs reads an adopted sessions.redb's own table;
+# the version libflankr's store pins.
+redb = "=4.4.0"
 tempfile = "3"
 # Tests build the QR code's data URL as flankr pair does.
 qrcodeurl = { path = "../qrcodeurl" }

@@ -1136,7 +1136,6 @@ dependencies = [
 name = "flankr-companion"
 version = "0.8.16"
 dependencies = [
- "base64 0.22.1",
  "flankr-speech",
  "libc",
  "libflankr",
@@ -1145,7 +1144,6 @@ dependencies = [
  "libflankr_term",
  "libhardline",
  "log",
- "redb",
  "serde",
  "serde_json",
  "tokio",
