@@ -10,22 +10,52 @@
 //! and [`Routed`]s the rest back: a reply to one of the client's own
 //! requests with the tag it was sent with, or a notification.
 //!
-//! Pings, plugin calls, terminals and binary transfers come here in later
-//! rounds of the plan's step 6.
+//! It also keeps the link alive: after [`PING_IDLE`] with nothing from the
+//! daemon ([`PING_IDLE_BACKGROUND`] in the background) a `ping`, and with
+//! no answer in [`PING_WAIT`] the connection is closed, to be made again.
+//! The clock comes in as data, through [`tick`](Core::tick).
+//!
+//! Plugin calls, terminals and binary transfers come here in later rounds
+//! of the plan's step 6.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use libflankr_proto::common::methods;
-use libflankr_proto::common::protocols;
+use libflankr_proto::common::{PingParams, methods, protocols};
 use libflankr_proto::companion::{self, HelloParams, HelloResult, LlmInfo, ServerCapabilities};
 use libflankr_proto::{ErrorObject, Id, Incoming, Notification, Request};
 use serde_json::Value;
+
+use crate::Output;
+
+/// How long the link may be quiet before a `ping`, and how long the ping
+/// may go unanswered before the link is closed and made again.
+pub const PING_IDLE: Duration = Duration::from_secs(30);
+/// The ping's quiet spell while the app is in the background: under the
+/// usual NAT and carrier idle timeouts, so the one socket survives, but
+/// rare enough to let the radio sleep.
+pub const PING_IDLE_BACKGROUND: Duration = Duration::from_secs(270);
+pub const PING_WAIT: Duration = Duration::from_secs(10);
+/// How long the ping sent on coming back to the front may go unanswered:
+/// short, because a socket that slept (or was frozen by the system) is
+/// often dead, and the view would sit stale until it was found out.
+pub const PING_WAIT_RESUME: Duration = Duration::from_secs(3);
+
+/// Where the connection is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Offline,
+    /// Connected; `hello` not yet answered.
+    Greeting,
+    Online,
+}
 
 /// What a request was sent for: the connection's own, or the client's,
 /// with its tag.
 #[derive(Debug)]
 enum Sent<T> {
     Hello,
+    Ping,
     Session(T),
 }
 
@@ -95,6 +125,15 @@ pub struct Core<T> {
     /// The server's name, from the last `hello`.
     server: String,
     capabilities: Capabilities,
+    link: Link,
+    /// The driver's clock, as last told.
+    now: Duration,
+    /// When anything last came from the daemon, and when a `ping` went
+    /// unanswered so far.
+    last_heard: Duration,
+    ping_sent: Option<Duration>,
+    /// How long the ping in `ping_sent` may go unanswered.
+    ping_wait: Duration,
 }
 
 impl<T> Core<T> {
@@ -106,6 +145,11 @@ impl<T> Core<T> {
             sent: HashMap::new(),
             server: String::new(),
             capabilities: Capabilities::default(),
+            link: Link::Offline,
+            now: Duration::ZERO,
+            last_heard: Duration::ZERO,
+            ping_sent: None,
+            ping_wait: PING_WAIT,
         }
     }
 
@@ -152,18 +196,89 @@ impl<T> Core<T> {
     pub fn forget(&mut self, id: &Id) -> Option<T> {
         match self.sent.remove(id)? {
             Sent::Session(tag) => Some(tag),
-            Sent::Hello => None,
+            Sent::Hello | Sent::Ping => None,
         }
     }
 
-    /// A connection was made: nothing of the last one's is awaited.
-    pub fn connected(&mut self) {
+    /// A connection was made at `now`: nothing of the last one's is
+    /// awaited, and the link counts as just heard from.
+    pub fn connected(&mut self, now: Duration) {
+        self.link = Link::Greeting;
+        self.sent.clear();
+        self.now = self.now.max(now);
+        self.last_heard = self.now;
+        self.ping_sent = None;
+    }
+
+    /// The connection closed: nothing is awaited, and nothing is pinged.
+    pub fn disconnected(&mut self) {
+        self.link = Link::Offline;
         self.sent.clear();
     }
 
-    /// The connection closed: nothing is awaited.
-    pub fn disconnected(&mut self) {
-        self.sent.clear();
+    /// Something came from the daemon other than a message given to
+    /// [`incoming`](Core::incoming) (a terminal frame, a binary transfer's
+    /// message): the link is alive.
+    pub fn heard(&mut self) {
+        self.last_heard = self.now;
+        self.ping_sent = None;
+    }
+
+    /// The clock: `now` on the driver's monotonic clock, and whether the
+    /// app is in the background. After [`PING_IDLE`] (or
+    /// [`PING_IDLE_BACKGROUND`]) with nothing from the daemon, a `ping`
+    /// to send; with no answer to one in its wait, [`Output::Close`].
+    pub fn tick<E>(&mut self, now: Duration, background: bool) -> Vec<Output<E>> {
+        self.now = self.now.max(now);
+        let mut out = Vec::new();
+        if self.link == Link::Offline {
+            return out;
+        }
+        match self.ping_sent {
+            Some(at) if self.now.saturating_sub(at) >= self.ping_wait => {
+                log::info!(
+                    "link: no answer to a ping in {} s; reconnecting",
+                    self.ping_wait.as_secs()
+                );
+                self.ping_sent = None;
+                out.push(Output::Close("no answer to a ping".to_string()));
+            }
+            Some(_) => {}
+            None if self.link == Link::Online
+                && self.now.saturating_sub(self.last_heard)
+                    >= if background {
+                        PING_IDLE_BACKGROUND
+                    } else {
+                        PING_IDLE
+                    } =>
+            {
+                self.ping_sent = Some(self.now);
+                self.ping_wait = PING_WAIT;
+                let params = PingParams {
+                    active: Some(!background),
+                };
+                out.push(Output::Send(self.send(methods::PING, params, Sent::Ping)));
+            }
+            None => {}
+        }
+        out
+    }
+
+    /// A `ping` now, timed at [`PING_WAIT_RESUME`], so a socket that died
+    /// while the app slept is closed and made again at once: on coming
+    /// back to the front, and on a refresh. `active` says whether the user
+    /// is there.
+    pub fn ping_now(&mut self, active: bool) -> Request {
+        let request = self.send(
+            methods::PING,
+            PingParams {
+                active: Some(active),
+            },
+            Sent::Ping,
+        );
+        self.ping_sent = Some(self.now);
+        self.ping_wait = PING_WAIT_RESUME;
+        request
     }
 
     /// The server's name, from the last `hello`; empty before one.
@@ -178,6 +293,8 @@ impl<T> Core<T> {
 
     /// A message from the daemon.
     pub fn incoming(&mut self, message: Incoming) -> Routed<T> {
+        // Anything from the daemon shows the link is alive.
+        self.heard();
         match message {
             Incoming::Response(response) => {
                 let Some(sent) = response.id.as_ref().and_then(|id| self.sent.remove(id)) else {
@@ -191,6 +308,8 @@ impl<T> Core<T> {
                 match sent {
                     Sent::Session(tag) => Routed::Reply { tag, result },
                     Sent::Hello => Routed::Handled(vec![self.hello_answered(result)]),
+                    // Its answer, as anything heard, ends the wait.
+                    Sent::Ping => Routed::Handled(Vec::new()),
                 }
             }
             Incoming::Notification(note) => match note.method.as_str() {
@@ -222,6 +341,7 @@ impl<T> Core<T> {
         };
         match serde_json::from_value::<HelloResult>(value) {
             Ok(hello) => {
+                self.link = Link::Online;
                 self.server = hello.server.clone();
                 // What `[llm]` offers; an older daemon's is both.
                 self.capabilities = Capabilities {
@@ -271,7 +391,7 @@ mod tests {
     #[test]
     fn hello_continues_the_session_and_keeps_what_the_daemon_offers() {
         let mut core: Core<u32> = Core::new("companion:test");
-        core.connected();
+        core.connected(Duration::ZERO);
         let hello = core.hello_request(Some("companion:s23"));
         assert_eq!(hello.method, "hello");
         assert_eq!(hello.id, Id::Number(1));
@@ -356,7 +476,7 @@ mod tests {
         );
         let old = core.request("agents.list", json!({}), "old");
         core.disconnected();
-        core.connected();
+        core.connected(Duration::ZERO);
         assert_eq!(
             core.incoming(answer(&old, json!({}))),
             Routed::Handled(Vec::new())
@@ -391,5 +511,92 @@ mod tests {
         assert_eq!(probe.id, Id::Number(1));
         let params: HelloParams = serde_json::from_value(probe.params).unwrap();
         assert_eq!(params.session_id, None);
+    }
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    /// Online at `at`, with hello answered.
+    fn online_at(at: Duration) -> Core<()> {
+        let mut core = Core::new("c");
+        core.tick::<()>(at, false);
+        core.connected(at);
+        let hello = core.hello_request(None);
+        core.incoming(answer(&hello, hello_result()));
+        core
+    }
+
+    fn pings(out: &[Output<()>]) -> Vec<Option<bool>> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Send(r) if r.method == "ping" => {
+                    let p: PingParams = serde_json::from_value(r.params.clone()).unwrap();
+                    Some(p.active)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_quiet_link_is_pinged_and_closed_when_the_ping_goes_unanswered() {
+        let mut core = online_at(secs(100));
+        assert!(core.tick::<()>(secs(129), false).is_empty());
+        let out = core.tick(secs(130), false);
+        assert_eq!(pings(&out), [Some(true)]);
+        // One at a time; unanswered for PING_WAIT, the link is closed.
+        assert!(core.tick::<()>(secs(139), false).is_empty());
+        assert_eq!(
+            core.tick::<()>(secs(140), false),
+            [Output::Close("no answer to a ping".to_string())]
+        );
+    }
+
+    #[test]
+    fn anything_heard_puts_off_the_ping_and_answers_one() {
+        let mut core = online_at(secs(0));
+        core.tick::<()>(secs(20), false);
+        core.heard();
+        assert!(core.tick::<()>(secs(49), false).is_empty());
+        let out = core.tick::<()>(secs(50), false);
+        let Output::Send(ping) = &out[0] else {
+            panic!("{out:?}");
+        };
+        // Its answer is the connection's own, and ends the wait.
+        assert_eq!(
+            core.incoming(answer(ping, json!({}))),
+            Routed::Handled(Vec::new())
+        );
+        assert!(core.tick::<()>(secs(79), false).is_empty());
+        assert_eq!(pings(&core.tick(secs(80), false)), [Some(true)]);
+    }
+
+    #[test]
+    fn the_background_pings_rarely_and_a_resume_ping_is_timed_short() {
+        let mut core = online_at(secs(0));
+        assert!(core.tick::<()>(secs(269), true).is_empty());
+        assert_eq!(pings(&core.tick(secs(270), true)), [Some(false)]);
+        // Answered; back in front, a ping now with PING_WAIT_RESUME.
+        core.heard();
+        let resume = core.ping_now(true);
+        assert_eq!(resume.method, "ping");
+        assert!(core.tick::<()>(secs(272), false).is_empty());
+        assert_eq!(
+            core.tick::<()>(secs(273), false),
+            [Output::Close("no answer to a ping".to_string())]
+        );
+    }
+
+    #[test]
+    fn no_ping_while_offline_or_greeting() {
+        let mut core: Core<()> = Core::new("c");
+        assert!(core.tick::<()>(secs(1000), false).is_empty());
+        core.connected(secs(1000));
+        core.hello_request(None);
+        assert!(core.tick::<()>(secs(2000), false).is_empty());
+        let mut core = online_at(secs(0));
+        core.disconnected();
+        assert!(core.tick::<()>(secs(1000), false).is_empty());
     }
 }
