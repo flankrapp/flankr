@@ -38,14 +38,9 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use crate::keys::{RemoteId, Remotes, ServerRecord};
 use crate::view::KeptView;
 
-/// The session last open on a remote (plan 20261024_02, the 2026-10-30
-/// 15:20 EDT amendment, item 3): its pane, and when it was last shown, in
-/// Unix seconds. Added in 0.7.3.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct LastSession {
-    pub pane_id: String,
-    pub shown: u64,
-}
+/// The session last open on a remote: moved to libflankr's `remote_state`
+/// (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, step 3).
+pub use libflankr::remote_state::LastSession;
 
 /// The `meta` table: names to values, all text.
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
