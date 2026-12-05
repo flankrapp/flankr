@@ -1,0 +1,23 @@
+//! `libflankr` — the client side of flankr, apart from voice and the
+//! phone's screens (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md).
+//!
+//! A client of a flankr daemon pairs with it, keeps a connection to one or
+//! more paired remotes, calls the daemon's methods and plugins over
+//! `flankr.companion` version 1, and opens terminals and binary transfers.
+//! This crate is that layer, moved out of `flankr-companion` so that a
+//! client other than the phone app, such as an editor with a tree view,
+//! can use it. The companion's turns, speech, dictation and agent view
+//! stay in `flankr-companion`, on top of this crate.
+//!
+//! A client depends on `libflankr` alone: the crates it builds on are
+//! re-exported under their own names.
+//!
+//! - [`libflankr_proto`]: the wire types of `flankr.companion` and the link.
+//! - [`libflankr_term`]: the terminal mode's frames and screen.
+//! - [`libflankr_blob`]: binary transfers over the link's kind 2.
+//! - [`libhardline`]: the transport (keys, remotes, pairing input, dialing).
+
+pub use libflankr_blob;
+pub use libflankr_proto;
+pub use libflankr_term;
+pub use libhardline;

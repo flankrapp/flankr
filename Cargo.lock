@@ -2344,6 +2344,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "libflankr"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "libflankr_blob",
+ "libflankr_proto",
+ "libflankr_term",
+ "libhardline",
+ "log",
+ "png",
+ "redb",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "libflankr_blob"
 version = "0.1.0"
 dependencies = [
