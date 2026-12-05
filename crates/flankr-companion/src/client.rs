@@ -1132,18 +1132,11 @@ pub const SUMMARY_WAIT: Duration = Duration::from_secs(10);
 /// amendment, item 4).
 pub const CATCH_UP_WAIT: Duration = Duration::from_secs(8);
 
-/// How long the link may be quiet before a `ping`, and how long the ping
-/// may go unanswered before the link is closed and made again.
-pub const PING_IDLE: Duration = Duration::from_secs(30);
-/// The ping's quiet spell while the app is in the background: under the
-/// usual NAT and carrier idle timeouts, so the one socket survives, but
-/// rare enough to let the radio sleep.
-pub const PING_IDLE_BACKGROUND: Duration = Duration::from_secs(270);
-pub const PING_WAIT: Duration = Duration::from_secs(10);
-/// How long the ping sent on coming back to the front may go unanswered:
-/// short, because a socket that slept (or was frozen by the system) is
-/// often dead, and the view would sit stale until it was found out.
-pub const PING_WAIT_RESUME: Duration = Duration::from_secs(3);
+/// The link's pings: how long it may be quiet before one, in front and in
+/// the background, and how long one may go unanswered. libflankr's `Core`
+/// keeps them (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md,
+/// decision 11).
+pub use libflankr::core::{PING_IDLE, PING_IDLE_BACKGROUND, PING_WAIT, PING_WAIT_RESUME};
 
 /// How long `link.unpair` may go unanswered before the pairing is
 /// forgotten anyway.
@@ -1364,8 +1357,6 @@ enum Sent {
     CatchUp(u64),
     /// `client.options`, with read aloud as it was then.
     Options,
-    /// `ping`, after a quiet spell.
-    Ping,
     /// `link.unpair`.
     Unpair,
     /// `session.peek` of a pane whose turn just stopped on `line`: how long
@@ -1635,12 +1626,6 @@ pub struct State {
     muted: bool,
     /// The app is in the background: the link sleeps.
     background: bool,
-    /// When anything last came from the daemon, and when a `ping` went
-    /// unanswered so far.
-    last_heard: Duration,
-    ping_sent: Option<Duration>,
-    /// How long the ping in `ping_sent` may go unanswered.
-    ping_wait: Duration,
     /// Replies to read aloud, oldest first, each waiting for its summary
     /// or ready.
     reading: VecDeque<Reading>,
@@ -2322,9 +2307,6 @@ impl State {
             read_aloud: false,
             muted: false,
             background: false,
-            last_heard: Duration::ZERO,
-            ping_sent: None,
-            ping_wait: PING_WAIT,
             reading: VecDeque::new(),
             next_reading: 1,
             read_replies: VecDeque::new(),
@@ -2397,8 +2379,7 @@ impl State {
     /// 4.1). Added in 0.5.4.
     pub fn binary(&mut self, bytes: &[u8]) -> Vec<Output> {
         let mut out = Vec::new();
-        self.last_heard = self.now;
-        self.ping_sent = None;
+        self.core.heard();
         if let Err(why) = self.blobs.on_binary(bytes, self.now, &mut out) {
             log::warn!("closing the connection: {why}");
             out.push(Output::Close(why));
@@ -2548,10 +2529,8 @@ impl State {
     /// A connection was made: say `hello`.
     pub fn connected(&mut self) -> Vec<Output> {
         self.link = Link::Greeting;
-        self.core.connected();
+        self.core.connected(self.now);
         self.blobs.connected();
-        self.last_heard = self.now;
-        self.ping_sent = None;
         let mut out = Vec::new();
         // A new connection answers nothing of the last one's.
         if let Some((_, id, pane_id, _, cancel)) = self.choosing.take() {
@@ -2641,8 +2620,7 @@ impl State {
     /// and dropped.
     pub fn terminal_frame(&mut self, bytes: &[u8]) -> Vec<Output> {
         let mut out = Vec::new();
-        self.last_heard = self.now;
-        self.ping_sent = None;
+        self.core.heard();
         match libflankr_term::Frame::decode(bytes) {
             Ok(frame) => {
                 let acts = self.terminals.update(|b| b.frame(frame));
@@ -3462,12 +3440,7 @@ impl State {
             return;
         }
         log::info!("refresh: a ping and a resubscribe");
-        let params = common::PingParams {
-            active: Some(!self.background),
-        };
-        out.push(self.request(methods::PING, params, Sent::Ping));
-        self.ping_sent = Some(self.now);
-        self.ping_wait = PING_WAIT_RESUME;
+        out.push(Output::Send(self.core.ping_now(!self.background)));
         self.unsubscribe(out);
         if let Some(v) = self.view.as_mut() {
             // What was asked on the old subscription is not answered for
@@ -5445,10 +5418,8 @@ impl State {
     /// A message from the daemon.
     pub fn incoming(&mut self, message: Incoming) -> Vec<Output> {
         let mut out = Vec::new();
-        // Anything from the daemon shows the link is alive.
-        self.last_heard = self.now;
-        self.ping_sent = None;
-        // What `[llm]` offered before this message, which `core` keeps.
+        // Anything from the daemon shows the link is alive: `core` notes
+        // it. What `[llm]` offered before this message, which `core` keeps.
         let llm = self.llm().clone();
         match self.core.incoming(message) {
             Routed::Handled(events) => {
@@ -5737,7 +5708,6 @@ impl State {
                 }
                 Sent::Options => log::warn!("client.options: {message}"),
                 Sent::Peek { .. } => log::info!("session.peek: {message}"),
-                Sent::Ping => {}
                 Sent::Unpair => {
                     log::warn!("link.unpair: {message}; forgetting the pairing here");
                     if let Some((_, id)) = self.unpairing.take() {
@@ -6144,7 +6114,7 @@ impl State {
                     self.content_answered(sent, None, out);
                 }
             },
-            Sent::Interrupt | Sent::ConfirmReply(_) | Sent::Options | Sent::Ping => {}
+            Sent::Interrupt | Sent::ConfirmReply(_) | Sent::Options => {}
             Sent::Peek { pane_id, line } => match parse::<common::SessionPeekResult>(result) {
                 Ok(r) => self.peeked(&pane_id, line, r),
                 Err(e) => log::warn!("a bad session.peek result: {e}"),
@@ -6183,10 +6153,7 @@ impl State {
             if !on {
                 // Timed, so a dead socket is closed and made again within
                 // PING_WAIT_RESUME, not left to the network to notice.
-                let params = common::PingParams { active: Some(true) };
-                out.push(self.request(methods::PING, params, Sent::Ping));
-                self.ping_sent = Some(self.now);
-                self.ping_wait = PING_WAIT_RESUME;
+                out.push(Output::Send(self.core.ping_now(true)));
             }
         }
         // The daemon holds the view's deliveries while the link sleeps and
@@ -6211,36 +6178,8 @@ impl State {
     /// be sent if nothing received for that time"). This departs from plan
     /// 20261022_02's liveness, which left it to `SO_KEEPALIVE`.
     fn keep_alive(&mut self, out: &mut Vec<Output>) {
-        if self.link == Link::Offline {
-            return;
-        }
-        match self.ping_sent {
-            Some(at) if self.now.saturating_sub(at) >= self.ping_wait => {
-                log::info!(
-                    "link: no answer to a ping in {} s; reconnecting",
-                    self.ping_wait.as_secs()
-                );
-                self.ping_sent = None;
-                out.push(Output::Close("no answer to a ping".to_string()));
-            }
-            Some(_) => {}
-            None if self.link == Link::Online
-                && self.now.saturating_sub(self.last_heard)
-                    >= if self.background {
-                        PING_IDLE_BACKGROUND
-                    } else {
-                        PING_IDLE
-                    } =>
-            {
-                self.ping_sent = Some(self.now);
-                self.ping_wait = PING_WAIT;
-                let params = common::PingParams {
-                    active: Some(!self.background),
-                };
-                out.push(self.request(methods::PING, params, Sent::Ping));
-            }
-            None => {}
-        }
+        // `core` keeps the timing (its `tick`).
+        out.extend(self.core.tick(self.now, self.background));
     }
 
     /// `client.options` with read aloud as it is (plan 20261023_05, A4):
