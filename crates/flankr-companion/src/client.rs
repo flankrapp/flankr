@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flankr_speech::LocalTime;
-use libflankr::core::{Core, CoreEvent, Routed};
+use libflankr::blob::{BlobOutput, Blobs};
+use libflankr::core::{Core, CoreEvent, Routed, TerminalEvent};
 use libflankr_proto::common::{self, methods};
 use libflankr_proto::{ErrorObject, Id, Incoming, Notification, Request};
 // The tests answer requests with it; `core` reads the responses now.
@@ -31,7 +32,6 @@ use crate::keys::RemoteId;
 use crate::terminal::Terminals;
 use crate::view::{Outline, Sections, ViewSection, ViewWindow};
 use crate::wire;
-use libflankr::terminal::Act;
 
 /// What the app tells the client. Not exhaustive: a later variant is not
 /// a breaking change (plan 20261028_03, the 18:48 EDT amendment, item 6).
@@ -1376,26 +1376,6 @@ enum Sent {
         /// A refresh's fetch of the newest screen.
         refresh: bool,
     },
-    /// `terminal.open` of this session.
-    TerminalOpen(String),
-    /// `terminal.close`.
-    TerminalClose,
-    /// `terminal.input_arm` of this session.
-    TerminalArm(String),
-    /// `terminal.input` of this session.
-    TerminalInput(String),
-    /// `terminal.scroll` of this session.
-    TerminalScroll(String),
-    /// `terminal.resize` of this session.
-    TerminalResize(String),
-    /// `terminal.mouse` of this session.
-    TerminalMouse(String),
-    /// `terminal.choice_tap` of this session.
-    TerminalChoiceTap(String),
-    /// `terminal.paste` into this session's terminal, of these images.
-    TerminalPaste {
-        images: Vec<u8>,
-    },
 }
 
 /// The most `session.content` requests in flight at once.
@@ -1696,11 +1676,6 @@ pub struct State {
     refresh: Option<Refresh>,
     /// Other sessions' cards, and the interactions they follow.
     cross: crate::cross::Cross,
-    /// The terminals, shared with the app (plan 20261027_07, step 4).
-    terminals: Arc<Terminals>,
-    /// A paste waiting for its terminal's arm (plan 20261103_01, decision
-    /// 2): the pane, the text and the images.
-    paste_after_arm: Option<(String, Option<String>, Vec<u8>)>,
     /// The drawer is shown ([`Input::DrawerShown`]).
     drawer: bool,
     /// The vocabulary from the last `hello` and the last retry delay:
@@ -1708,8 +1683,6 @@ pub struct State {
     /// `core`.
     vocabulary: Vec<String>,
     retry_in_ms: u32,
-    /// Binary transfers (plan 20261028_05, step 7).
-    blobs: crate::blob::Blobs,
     /// A view to keep in the remote's `state.redb`, not yet taken
     /// ([`State::take_kept_view`]).
     keep_view: Option<crate::view::KeptView>,
@@ -2275,9 +2248,7 @@ impl State {
     /// the app reads from its own thread.
     pub fn with_terminals(client: impl Into<String>, terminals: Arc<Terminals>) -> Self {
         State {
-            terminals,
-            paste_after_arm: None,
-            core: Core::new(client),
+            core: Core::new(client, terminals),
             link: Link::Offline,
             session_id: None,
             next_turn: 1,
@@ -2331,7 +2302,6 @@ impl State {
             drawer: false,
             vocabulary: Vec::new(),
             retry_in_ms: 0,
-            blobs: crate::blob::Blobs::new(),
             keep_view: None,
             last_session: None,
         }
@@ -2341,7 +2311,8 @@ impl State {
     /// `libmobile-share/` ([`PreviewCache`](crate::PreviewCache)). Without
     /// it, the system's temp folder's `flankr-companion/`. Added in 0.5.4.
     pub fn set_preview_cache(&mut self, cache_dir: std::path::PathBuf) {
-        self.blobs
+        self.core
+            .blobs_mut()
             .set_cache(crate::blob::PreviewCache::new(&cache_dir));
     }
 
@@ -2349,13 +2320,13 @@ impl State {
     /// `None` offline, before `hello`, and from a daemon (or a local
     /// socket) without them. Added in 0.5.4.
     pub fn blob(&self) -> Option<&wire::BlobInfo> {
-        self.blobs.info()
+        self.core.blobs().info()
     }
 
     /// The images attached to the message, as [`Event::Attachments`]
     /// gives them. Added in 0.5.4.
     pub fn attachments(&self) -> Vec<crate::blob::Attachment> {
-        self.blobs.attachments()
+        self.core.blobs().attachments()
     }
 
     /// A message of the link's binary kind (kind 2) came. One whose header
@@ -2363,11 +2334,8 @@ impl State {
     /// 4.1). Added in 0.5.4.
     pub fn binary(&mut self, bytes: &[u8]) -> Vec<Output> {
         let mut out = Vec::new();
-        self.core.heard();
-        if let Err(why) = self.blobs.on_binary(bytes, self.now, &mut out) {
-            log::warn!("closing the connection: {why}");
-            out.push(Output::Close(why));
-        }
+        let outs = self.core.binary(bytes);
+        self.core_outputs(outs, &mut out);
         out
     }
 
@@ -2376,7 +2344,8 @@ impl State {
     /// 0.5.3.
     pub fn binary_written(&mut self, transfer: u32) -> Vec<Output> {
         let mut out = Vec::new();
-        self.blobs.written(transfer, self.now, &mut out);
+        let outs = self.core.binary_written(transfer);
+        self.core_outputs(outs, &mut out);
         out
     }
 
@@ -2385,7 +2354,7 @@ impl State {
     /// driver takes them after carrying out each batch of outputs. Added
     /// in 0.5.3.
     pub fn take_binary(&mut self) -> Vec<(Vec<u8>, Option<u32>)> {
-        self.blobs.take()
+        self.core.take_binary()
     }
 
     /// Sets the phone's local time of day, for reading clock times in a
@@ -2514,7 +2483,6 @@ impl State {
     pub fn connected(&mut self) -> Vec<Output> {
         self.link = Link::Greeting;
         self.core.connected(self.now);
-        self.blobs.connected();
         let mut out = Vec::new();
         // A new connection answers nothing of the last one's.
         if let Some((_, id, pane_id, _, cancel)) = self.choosing.take() {
@@ -2533,7 +2501,7 @@ impl State {
 
     /// The terminals, as the app reads them.
     pub fn terminals(&self) -> &Arc<Terminals> {
-        &self.terminals
+        self.core.terminals()
     }
 
     /// What the app shows of this daemon, as it stands, for when its
@@ -2564,7 +2532,7 @@ impl State {
         events.push(Event::Cache {
             bytes: self.cache_bytes(),
         });
-        if let Some(blob) = self.blobs.info() {
+        if let Some(blob) = self.core.blobs().info() {
             events.push(Event::Blob(Some(blob.clone())));
         }
         // Last, so the app's plugin views follow this remote's list.
@@ -2585,8 +2553,8 @@ impl State {
             self.clear_dictation(&mut out);
         }
         self.drawer = false;
-        let acts = self.terminals.update(|b| b.close_all());
-        self.terminal_acts(acts, &mut out);
+        let outs = self.core.terminal_close_all();
+        self.core_outputs(outs, &mut out);
         out
     }
 
@@ -2595,8 +2563,7 @@ impl State {
     /// the remote coming into use: each state keeps its own daemon's
     /// terminal mode and terminals in what it then holds.
     pub fn trade_terminals(a: &mut State, b: &mut State) {
-        a.terminals.swap_with(&b.terminals);
-        std::mem::swap(&mut a.terminals, &mut b.terminals);
+        a.core.trade_terminals(&mut b.core);
     }
 
     /// A message of the link's terminal kind came: a frame, shown when it
@@ -2604,117 +2571,39 @@ impl State {
     /// and dropped.
     pub fn terminal_frame(&mut self, bytes: &[u8]) -> Vec<Output> {
         let mut out = Vec::new();
-        self.core.heard();
-        match libflankr_term::Frame::decode(bytes) {
-            Ok(frame) => {
-                let acts = self.terminals.update(|b| b.frame(frame));
-                self.terminal_acts(acts, &mut out);
-            }
-            Err(e) => log::warn!("a terminal frame from the daemon does not decode: {e}"),
-        }
+        let outs = self.core.terminal_frame(bytes);
+        self.core_outputs(outs, &mut out);
         out
     }
 
-    /// Carries out what the terminals asked for.
-    fn terminal_acts(&mut self, acts: Vec<Act>, out: &mut Vec<Output>) {
-        for act in acts {
-            match act {
-                Act::Open {
-                    session,
-                    cols_hint,
-                    rows_hint,
-                } => {
-                    let params = common::TerminalOpenParams {
-                        pane_id: session.clone(),
-                        cols_hint,
-                        rows_hint,
-                        // libflankr_term 0.1.1 decodes the trailer.
-                        cursor: true,
-                        // And 0.1.2 the input rows (plan 20261103_01).
-                        input_rows: true,
-                    };
-                    out.push(self.request(
-                        methods::TERMINAL_OPEN,
-                        params,
-                        Sent::TerminalOpen(session),
-                    ));
-                }
-                Act::Close { terminal_id } => out.push(self.request(
-                    methods::TERMINAL_CLOSE,
-                    common::TerminalCloseParams { terminal_id },
-                    Sent::TerminalClose,
-                )),
-                Act::Ack { terminal_id, seq } => out.push(Output::Notify(Notification::new(
-                    methods::TERMINAL_ACK,
-                    common::TerminalAckParams { terminal_id, seq },
-                ))),
-                Act::Arm {
-                    session,
-                    terminal_id,
-                } => out.push(self.request(
-                    methods::TERMINAL_INPUT_ARM,
-                    common::TerminalInputArmParams { terminal_id },
-                    Sent::TerminalArm(session),
-                )),
-                Act::Keys {
-                    session,
-                    terminal_id,
-                    keys,
-                } => out.push(self.request(
-                    methods::TERMINAL_INPUT,
-                    common::TerminalInputParams { terminal_id, keys },
-                    Sent::TerminalInput(session),
-                )),
-                Act::Scroll {
-                    session,
-                    terminal_id,
-                    lines,
-                } => out.push(self.request(
-                    methods::TERMINAL_SCROLL,
-                    common::TerminalScrollParams { terminal_id, lines },
-                    Sent::TerminalScroll(session),
-                )),
-                Act::Resize {
-                    session,
-                    terminal_id,
-                    cols,
-                    rows,
-                } => out.push(self.request(
-                    methods::TERMINAL_RESIZE,
-                    common::TerminalResizeParams {
-                        terminal_id,
-                        cols,
-                        rows,
-                    },
-                    Sent::TerminalResize(session),
-                )),
-                Act::Mouse {
-                    session,
-                    terminal_id,
-                    event: e,
-                } => out.push(self.request(
-                    methods::TERMINAL_MOUSE,
-                    common::TerminalMouseParams {
-                        terminal_id,
-                        kind: e.kind,
-                        col: e.col,
-                        row: e.row,
-                        modifiers: e.modifiers,
-                    },
-                    Sent::TerminalMouse(session),
-                )),
-                Act::ChoiceTap {
-                    session,
-                    terminal_id,
-                    row,
-                } => out.push(self.request(
-                    methods::TERMINAL_CHOICE_TAP,
-                    common::TerminalChoiceTapParams { terminal_id, row },
-                    Sent::TerminalChoiceTap(session),
-                )),
-                Act::Error(message) => out.push(event(Event::Error(message))),
+    /// Carries out what `core` gives, in order: its events as this
+    /// client's, and its requests and notifications as they are.
+    fn core_outputs(&mut self, outs: Vec<libflankr::Output<CoreEvent>>, out: &mut Vec<Output>) {
+        let llm = self.llm().clone();
+        for o in outs {
+            match o {
+                libflankr::Output::Event(e) => self.core_event(e, &llm, out),
+                libflankr::Output::Send(r) => out.push(Output::Send(r)),
+                libflankr::Output::Notify(n) => out.push(Output::Notify(n)),
+                libflankr::Output::Close(why) => out.push(Output::Close(why)),
+                libflankr::Output::Remove { id, daemon } => out.push(Output::Remove { id, daemon }),
+                libflankr::Output::Reconnect => out.push(Output::Reconnect),
             }
         }
+    }
+
+    /// Runs `f` on the binary transfers and gives what they say as this
+    /// client's events.
+    fn blobs<R>(
+        &mut self,
+        out: &mut Vec<Output>,
+        f: impl FnOnce(&mut Blobs, Duration, &mut Vec<BlobOutput>) -> R,
+    ) -> R {
+        let mut b = Vec::new();
+        let now = self.now;
+        let r = f(self.core.blobs_mut(), now, &mut b);
+        out.extend(b.into_iter().map(crate::blob::output));
+        r
     }
 
     /// The settings as last given.
@@ -2782,10 +2671,17 @@ impl State {
         self.retry_in_ms = retry_in_ms;
         // Plugin calls waiting for their answer get none: `core` cancels
         // them, so the device half is not left waiting.
-        let llm = self.llm().clone();
-        for e in self.core.disconnected() {
-            self.core_event(e, &llm, &mut out);
-        }
+        // Terminals are opened again on the next connection; downloads
+        // fail, and uploads start again on the next connection. `core`
+        // gives the plugin calls' cancels first: the choice's comes after
+        // them, before the transfers', as it always has.
+        let mut outs = self.core.disconnected();
+        let plugins = outs
+            .iter()
+            .take_while(|o| matches!(o, libflankr::Output::Event(CoreEvent::PluginResult(_))))
+            .count();
+        let rest = outs.split_off(plugins);
+        self.core_outputs(outs, &mut out);
         // A choice answer on its way gets none: the card is told, and its
         // choices stay for another try.
         if let Some((_, id, pane_id, _, cancel)) = self.choosing.take() {
@@ -2797,10 +2693,7 @@ impl State {
                 None,
             )));
         }
-        // Terminals are opened again on the next connection.
-        self.terminals.update(|b| ((), b.disconnected()));
-        // Downloads fail; uploads start again on the next connection.
-        self.blobs.disconnected(&mut out);
+        self.core_outputs(rest, &mut out);
         // The next connection's first list is given, changed or not.
         self.listing = false;
         self.listed = false;
@@ -2909,7 +2802,7 @@ impl State {
             Input::ContinueByVoice => self.continue_by_voice(&mut out),
             Input::ContinueByKeyboard => self.continue_by_keyboard(&mut out),
             Input::SetText(text) => {
-                self.blobs.text_changed(&text, &mut out);
+                self.blobs(&mut out, |b, _, o| b.text_changed(&text, o));
                 if let Some(d) = self.dictation.as_mut() {
                     d.parts = if text.is_empty() {
                         Vec::new()
@@ -3045,34 +2938,32 @@ impl State {
                 cols_hint,
                 rows_hint,
             } => {
-                let acts = self
-                    .terminals
-                    .update(|b| b.open(session, cols_hint, rows_hint));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_open(session, cols_hint, rows_hint);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalClose(session) => {
-                let acts = self.terminals.update(|b| b.close(&session));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_close(&session);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalArm(session) => {
-                let acts = self.terminals.update(|b| b.arm(&session));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_arm(&session);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalKeys { session, keys } => {
-                let acts = self.terminals.update(|b| b.send_keys(&session, &keys));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_keys(&session, &keys);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalScroll { session, lines } => {
-                let acts = self.terminals.update(|b| b.scroll(&session, lines));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_scroll(&session, lines);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalResize {
                 session,
                 cols,
                 rows,
             } => {
-                let acts = self.terminals.update(|b| b.resize(&session, cols, rows));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_resize(&session, cols, rows);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalMouse {
                 session,
@@ -3081,18 +2972,14 @@ impl State {
                 row,
                 modifiers,
             } => {
-                let e = libflankr::terminal::MouseEvent {
-                    kind,
-                    col,
-                    row,
-                    modifiers,
-                };
-                let acts = self.terminals.update(|b| b.mouse(&session, e));
-                self.terminal_acts(acts, &mut out);
+                let outs = self
+                    .core
+                    .terminal_mouse(&session, kind, col, row, modifiers);
+                self.core_outputs(outs, &mut out);
             }
             Input::TerminalChoiceTap { session, row } => {
-                let acts = self.terminals.update(|b| b.choice_tap(&session, row));
-                self.terminal_acts(acts, &mut out);
+                let outs = self.core.terminal_choice_tap(&session, row);
+                self.core_outputs(outs, &mut out);
             }
             Input::PluginCall {
                 ns,
@@ -3113,37 +3000,29 @@ impl State {
             Input::AttachImage { bytes, mime } => match self.view.as_ref() {
                 Some(v) => {
                     let pane = v.pane_id.clone();
-                    self.blobs.attach(&pane, bytes, &mime, self.now, &mut out);
+                    self.blobs(&mut out, |b, now, o| b.attach(&pane, bytes, &mime, now, o));
                 }
                 None => out.push(event(Event::Error(
                     "Open a session to attach an image.".to_string(),
                 ))),
             },
             Input::DetachImage(n) => {
-                if self.blobs.detach(n, &mut out) {
+                if self.blobs(&mut out, |b, _, o| b.detach(n, o)) {
                     self.drop_token(n, &mut out);
                 }
             }
-            Input::RetryImage(n) => self.blobs.retry(n, self.now, &mut out),
+            Input::RetryImage(n) => self.blobs(&mut out, |b, now, o| b.retry(n, now, o)),
             Input::RequestFile { session, path } => {
-                self.blobs.request(
-                    libflankr_blob::NS_FILES,
-                    &session,
-                    &path,
-                    self.now,
-                    &mut out,
-                );
+                self.blobs(&mut out, |b, now, o| {
+                    b.request(libflankr_blob::NS_FILES, &session, &path, now, o)
+                });
             }
             Input::RequestGit { session, request } => {
-                self.blobs.request(
-                    libflankr_blob::NS_GIT,
-                    &session,
-                    &request,
-                    self.now,
-                    &mut out,
-                );
+                self.blobs(&mut out, |b, now, o| {
+                    b.request(libflankr_blob::NS_GIT, &session, &request, now, o)
+                });
             }
-            Input::CancelTransfer(id) => self.blobs.cancel(id, &mut out),
+            Input::CancelTransfer(id) => self.blobs(&mut out, |b, _, o| b.cancel(id, o)),
             Input::TerminalPasteText(text) => self.terminal_paste(Some(text), Vec::new(), &mut out),
             Input::TerminalPasteImages(images) => self.terminal_paste(None, images, &mut out),
             Input::SetPluginEnabled { ns, enabled } => {
@@ -3199,54 +3078,10 @@ impl State {
             out.push(event(Event::Error("No session is open.".to_string())));
             return;
         };
-        // Not armed, but it takes typing: armed first, then pasted (plan
-        // 20261103_01, decision 2).
-        if self.online()
-            && self.terminals.armed_id(&pane).is_none()
-            && self.terminals.status(&pane).is_some_and(|s| s.input)
-        {
-            let acts = self.terminals.update(|b| (b.arm_for_input(&pane), false));
-            self.paste_after_arm = Some((pane, text, images));
-            self.terminal_acts(acts, out);
-            return;
-        }
-        let terminal_id = if !self.online() {
-            Err("I'm not connected to flankr.".to_string())
-        } else {
-            self.terminals
-                .armed_id(&pane)
-                .ok_or_else(|| "The terminal is not open for typing.".to_string())
-        };
-        let refs = if images.is_empty() {
-            Ok(Vec::new())
-        } else {
-            self.blobs.references(&images, &pane)
-        };
-        let text = match text {
-            Some(t) if t.len() > common::TERMINAL_PASTE_TEXT_MAX => Err(format!(
-                "At most {} bytes can be pasted at once.",
-                common::TERMINAL_PASTE_TEXT_MAX
-            )),
-            Some(t) if t.is_empty() => Err("Nothing to paste.".to_string()),
-            t => Ok(t),
-        };
-        match (terminal_id, refs, text) {
-            (Ok(terminal_id), Ok(images_refs), Ok(text)) => {
-                let params = common::TerminalPasteParams {
-                    terminal_id,
-                    text,
-                    images: images_refs,
-                };
-                out.push(self.request(
-                    methods::TERMINAL_PASTE,
-                    params,
-                    Sent::TerminalPaste { images },
-                ));
-            }
-            (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => {
-                out.push(event(Event::Error(why)));
-            }
-        }
+        // `core` arms first a terminal that takes typing (plan 20261103_01,
+        // decision 2).
+        let outs = self.core.terminal_paste(&pane, text, images);
+        self.core_outputs(outs, out);
     }
 
     /// Sends `call` as `plugin.call`, or refuses it at once: offline, with
@@ -4396,7 +4231,6 @@ impl State {
     fn tick(&mut self, now: Duration, out: &mut Vec<Output>) {
         self.now = self.now.max(now);
         self.keep_alive(out);
-        self.blobs.tick(self.now, out);
         if self
             .unpairing
             .is_some_and(|(at, _)| self.now >= at + UNPAIR_WAIT)
@@ -4655,7 +4489,7 @@ impl State {
             self.show_dictation(out);
         }
         // The images go with the card (decision 9.5).
-        self.blobs.clear(out);
+        self.blobs(out, |b, _, o| b.clear(o));
     }
 
     fn scratch(&mut self, out: &mut Vec<Output>) {
@@ -4778,7 +4612,7 @@ impl State {
         let text = d.text();
         // Images in the text go as `parts` (plan 20261028_05, decision
         // 9.4), once every one is uploaded.
-        let parts = match self.blobs.parts(&text, &target.pane_id) {
+        let parts = match self.core.blobs().parts(&text, &target.pane_id) {
             Some(Err(why)) => {
                 out.push(event(Event::Say(why)));
                 self.show_dictation(out);
@@ -5366,9 +5200,12 @@ impl State {
         // it. What `[llm]` offered before this message, which `core` keeps.
         let llm = self.llm().clone();
         match self.core.incoming(message) {
-            Routed::Handled(events) => {
-                for e in events {
-                    self.core_event(e, &llm, &mut out);
+            Routed::Handled(outs) => {
+                for o in outs {
+                    match o {
+                        libflankr::Output::Event(e) => self.core_event(e, &llm, &mut out),
+                        o => self.core_outputs(vec![o], &mut out),
+                    }
                 }
             }
             Routed::Reply { tag, result } => self.response(tag, result, &mut out),
@@ -5558,23 +5395,34 @@ impl State {
                 out.push(Output::Close(message));
             }
             CoreEvent::Capabilities(c) => {
-                // `terminal` is always sent while offered: none is none.
-                let acts = self.terminals.update(|b| b.set_info(c.terminal));
-                self.terminal_acts(acts, out);
+                // `core` applied the terminal mode before, and gives the
+                // transfers' after.
                 if let Some(new) = c.llm {
                     self.set_llm(llm, new, out);
                 }
                 if c.plugins.is_some() {
                     self.show_plugins(out);
                 }
-                if let Some(blob) = c.blob {
-                    self.blobs.capabilities(blob, self.now, out);
-                }
+            }
+            CoreEvent::Ready => {
+                // The connection's options start off: say read aloud's.
+                self.send_options(out);
+                // herdr's focus, for the dictation mode's target.
+                self.ask_list(out);
+                // An open view subscribes again, from what it holds.
+                self.subscribe(out);
             }
             CoreEvent::Error(line) => out.push(event(Event::Error(line))),
             CoreEvent::Plugins(plugins) => out.push(event(Event::Plugins(plugins))),
             CoreEvent::PluginResult(r) => out.push(event(Event::PluginResult(r))),
             CoreEvent::PluginNotify(n) => out.push(event(Event::PluginNotify(n))),
+            CoreEvent::Blob(o) => out.push(crate::blob::output(o)),
+            CoreEvent::Terminal(TerminalEvent::Error(line)) => out.push(event(Event::Error(line))),
+            // Armed for the paste that waited: pasted into the view's
+            // pane as it is now, or "No session is open." without one.
+            CoreEvent::Terminal(TerminalEvent::PasteArmed { text, images, .. }) => {
+                self.terminal_paste(text, images, out)
+            }
         }
     }
 
@@ -5594,18 +5442,8 @@ impl State {
         self.set_llm(llm, new, out);
         // The plugins; an older daemon has none.
         self.show_plugins(out);
-        // Binary transfers, if offered: uploads waiting start.
-        self.blobs.hello(hello.blob, self.now, out);
-        // The terminal mode, if offered: what was open opens again (plan
-        // 20261027_07, step 4).
-        let acts = self.terminals.update(|b| b.set_info(hello.terminal));
-        self.terminal_acts(acts, out);
-        // The connection's options start off: say read aloud's.
-        self.send_options(out);
-        // herdr's focus, for the dictation mode's target.
-        self.ask_list(out);
-        // An open view subscribes again, from what it holds.
-        self.subscribe(out);
+        // `core` gives next the binary transfers' and the terminals' for
+        // what `hello` offers, then [`CoreEvent::Ready`].
     }
 
     /// The answer to one of this client's requests, routed by `core`.
@@ -5679,60 +5517,6 @@ impl State {
                     self.finish_refresh(out);
                 }
                 Sent::Unsubscribe => log::debug!("session.unsubscribe: {message}"),
-                Sent::TerminalOpen(session) => {
-                    let no_method =
-                        error.code == libflankr_proto::envelope::codes::METHOD_NOT_FOUND;
-                    let acts = self
-                        .terminals
-                        .update(|b| b.open_failed(&session, message, no_method));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalClose => log::debug!("terminal.close: {message}"),
-                Sent::TerminalPaste { .. } => {
-                    let line = if error.code == libflankr_proto::envelope::codes::METHOD_NOT_FOUND {
-                        "This flankr can't paste into the terminal.".to_string()
-                    } else {
-                        format!("terminal.paste: {message}")
-                    };
-                    out.push(event(Event::Error(line)));
-                }
-                Sent::TerminalArm(session) => {
-                    self.paste_after_arm = None;
-                    let acts = self.terminals.update(|b| b.armed(&session, Err(message)));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalChoiceTap(session) => {
-                    let acts = self
-                        .terminals
-                        .update(|b| b.choice_tapped(&session, Err(message)));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalInput(session) => {
-                    let acts = self
-                        .terminals
-                        .update(|b| b.keys_sent(&session, Err(message)));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalScroll(session) => {
-                    let acts = self
-                        .terminals
-                        .update(|b| b.scrolled(&session, Err(message)));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalResize(session) => {
-                    let no_method =
-                        error.code == libflankr_proto::envelope::codes::METHOD_NOT_FOUND;
-                    let acts = self
-                        .terminals
-                        .update(|b| b.resized(&session, Err(message), no_method));
-                    self.terminal_acts(acts, out);
-                }
-                Sent::TerminalMouse(session) => {
-                    let acts = self
-                        .terminals
-                        .update(|b| b.mouse_sent(&session, Err(message)));
-                    self.terminal_acts(acts, out);
-                }
                 Sent::History(id) => {
                     if let Some(v) = self.view.as_mut().filter(|v| v.subscription == Some(id)) {
                         v.history = false;
@@ -5805,60 +5589,6 @@ impl State {
 
     fn response_result(&mut self, sent: Sent, result: Value, out: &mut Vec<Output>) {
         match sent {
-            Sent::TerminalOpen(session) => {
-                let acts = match parse::<common::TerminalOpenResult>(result) {
-                    Ok(r) => self.terminals.update(|b| b.opened(&session, r)),
-                    Err(e) => self
-                        .terminals
-                        .update(|b| b.open_failed(&session, format!("a bad result: {e}"), false)),
-                };
-                self.terminal_acts(acts, out);
-            }
-            Sent::TerminalClose => {}
-            Sent::TerminalPaste { images } => self.blobs.used(&images, out),
-            Sent::TerminalArm(session) => {
-                let secs = parse::<common::TerminalInputArmResult>(result)
-                    .map(|r| r.expires_in_s)
-                    .map_err(|e| format!("a bad result: {e}"));
-                let ok = secs.is_ok();
-                let acts = self.terminals.update(|b| b.armed(&session, secs));
-                self.terminal_acts(acts, out);
-                // A paste that waited for the arm (plan 20261103_01,
-                // decision 2).
-                if let Some((pane, text, images)) = self.paste_after_arm.take()
-                    && ok
-                    && pane == session
-                {
-                    self.terminal_paste(text, images, out);
-                }
-            }
-            Sent::TerminalChoiceTap(session) => {
-                let r = parse::<common::TerminalChoiceTapResult>(result)
-                    .map(|r| format!("option {} ({})", r.option + 1, r.label))
-                    .map_err(|e| format!("a bad result: {e}"));
-                let acts = self.terminals.update(|b| b.choice_tapped(&session, r));
-                self.terminal_acts(acts, out);
-            }
-            Sent::TerminalInput(session) => {
-                let acts = self.terminals.update(|b| b.keys_sent(&session, Ok(())));
-                self.terminal_acts(acts, out);
-            }
-            Sent::TerminalScroll(session) => {
-                let r = parse::<common::TerminalScrollResult>(result)
-                    .map_err(|e| format!("a bad result: {e}"));
-                let acts = self.terminals.update(|b| b.scrolled(&session, r));
-                self.terminal_acts(acts, out);
-            }
-            Sent::TerminalResize(session) => {
-                let acts = self
-                    .terminals
-                    .update(|b| b.resized(&session, Ok(()), false));
-                self.terminal_acts(acts, out);
-            }
-            Sent::TerminalMouse(session) => {
-                let acts = self.terminals.update(|b| b.mouse_sent(&session, Ok(())));
-                self.terminal_acts(acts, out);
-            }
             Sent::Turn(id) => match parse::<wire::TurnResult>(result) {
                 Ok(r) => {
                     let stopped = r.interrupted.into_iter().map(|i| i.spoken).collect();
@@ -5899,7 +5629,7 @@ impl State {
             Sent::Message => match parse::<common::AgentsSendResult>(result) {
                 Ok(common::AgentsSendResult::Pending { confirm_id, .. }) => {
                     // The daemon used the images' references.
-                    self.blobs.clear(out);
+                    self.blobs(out, |b, _, o| b.clear(o));
                     if let Some(d) = self.dictation.as_mut() {
                         d.phase = DictationPhase::Confirming;
                         d.confirm_id = Some(confirm_id);
@@ -5911,7 +5641,7 @@ impl State {
                     self.show_dictation(out);
                 }
                 Ok(common::AgentsSendResult::Sent) => {
-                    self.blobs.clear(out);
+                    self.blobs(out, |b, _, o| b.clear(o));
                     self.message_resolved("sent", out);
                 }
                 Err(e) => {
@@ -6096,8 +5826,9 @@ impl State {
     /// be sent if nothing received for that time"). This departs from plan
     /// 20261022_02's liveness, which left it to `SO_KEEPALIVE`.
     fn keep_alive(&mut self, out: &mut Vec<Output>) {
-        // `core` keeps the timing (its `tick`).
-        out.extend(self.core.tick(self.now, self.background));
+        // `core` keeps the timing (its `tick`), and the transfers'.
+        let outs = self.core.tick(self.now, self.background);
+        self.core_outputs(outs, out);
     }
 
     /// `client.options` with read aloud as it is (plan 20261023_05, A4):
@@ -6534,12 +6265,6 @@ impl State {
                 if let Some(v) = parse_or_log::<wire::VocabularyChanged>(note) {
                     self.vocabulary = v.vocabulary.clone();
                     out.push(event(Event::Vocabulary(v.vocabulary)));
-                }
-            }
-            methods::TERMINAL_CLOSED => {
-                if let Some(c) = parse_or_log::<common::TerminalClosedParams>(note) {
-                    log::info!("terminal {} closed: {:?}", c.terminal_id, c.reason);
-                    self.terminals.update(|b| ((), b.closed(c)));
                 }
             }
             wire::methods::FOCUS_CHANGED => {
