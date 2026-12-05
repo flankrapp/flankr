@@ -32,3 +32,7 @@ libc = "0.2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# scan's tests build the QR code's data URL as flankr pair does.
+qrcodeurl = { path = "../qrcodeurl" }

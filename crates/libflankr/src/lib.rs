@@ -16,8 +16,16 @@
 //! - [`libflankr_term`]: the terminal mode's frames and screen.
 //! - [`libflankr_blob`]: binary transfers over the link's kind 2.
 //! - [`libhardline`]: the transport (keys, remotes, pairing input, dialing).
+//!
+//! Its own modules:
+//!
+//! - [`scan`]: reading a pairing input (URL, bare string or QR code).
+//! - [`terminal`]: the terminal mode's client half, [`terminal::Terminals`].
 
 pub use libflankr_blob;
 pub use libflankr_proto;
 pub use libflankr_term;
 pub use libhardline;
+
+pub mod scan;
+pub mod terminal;
