@@ -1139,14 +1139,13 @@ dependencies = [
  "base64 0.22.1",
  "flankr-speech",
  "libc",
+ "libflankr",
  "libflankr_blob",
  "libflankr_proto",
  "libflankr_term",
  "libhardline",
  "log",
- "png",
  "redb",
- "rqrr",
  "serde",
  "serde_json",
  "tokio",
@@ -1657,6 +1656,25 @@ dependencies = [
  "security-framework",
  "toml 1.1.8+spec-1.1.0",
  "zeroize",
+]
+
+[[package]]
+name = "libflankr"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "libflankr_blob",
+ "libflankr_proto",
+ "libflankr_term",
+ "libhardline",
+ "log",
+ "png",
+ "redb",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -6,6 +6,9 @@ description = "The companion client: connection, sessions, keys and turn logic, 
 license = "Apache-2.0"
 
 [dependencies]
+# The client side that is not about voice: pairing input, terminals and,
+# step by step, the rest (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md).
+libflankr = { path = "../libflankr" }
 libflankr_proto = { path = "../libflankr_proto", features = ["link"] }
 # The remotes list, the file vault and blob store, the pairing input
 # reader, Backoff and TCP dialing (plan 20261119_02, step 8): the same
@@ -24,10 +27,6 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "ma
 log = "0.4"
 # FileKeyStore's key files and the QR code's data URL are base64.
 base64 = "0.22"
-# Input::Pair reads a data:image/png;base64, URL's QR code (plan
-# 20261022_06, step 5).
-png = "0.18"
-rqrr = { version = "0.11", default-features = false }
 # The default device name is the hostname.
 libc = "0.2"
 # Each remote's state.redb (plan 20261028_01, decisions 14-18): pure

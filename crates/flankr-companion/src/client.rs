@@ -24,9 +24,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::keys::RemoteId;
-use crate::terminal::{Act, Terminals};
+use crate::terminal::Terminals;
 use crate::view::{Outline, Sections, ViewSection, ViewWindow};
 use crate::wire;
+use libflankr::terminal::Act;
 
 /// What the app tells the client. Not exhaustive: a later variant is not
 /// a breaking change (plan 20261028_03, the 18:48 EDT amendment, item 6).
@@ -3150,7 +3151,7 @@ impl State {
                 row,
                 modifiers,
             } => {
-                let e = crate::terminal::MouseEvent {
+                let e = libflankr::terminal::MouseEvent {
                     kind,
                     col,
                     row,
