@@ -61,11 +61,9 @@
 //!   in flight at a time; a drag queued behind a drag replaces it (only
 //!   the newest position matters), and a refusal drops the rest.
 //!
-//! [`Book`], [`Act`], [`MouseEvent`] and the book's methods are the
-//! state's side of the terminals. They are public but hidden only while
-//! flankr-companion's `State` still drives them; once `Core` and the net
-//! thread live here (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md,
-//! steps 6 and 7) they go back to `pub(crate)`.
+//! `Book`, `Act`, `MouseEvent` and the book's methods are the state's
+//! side of the terminals, driven by [`Core`](crate::core::Core)
+//! (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, step 6).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -224,8 +222,7 @@ impl Terminals {
 
     /// The session's terminal id while it is open and armed, for
     /// `terminal.paste` (plan 20261028_05, the 23:43 EDT amendment).
-    #[doc(hidden)]
-    pub fn armed_id(&self, session: &str) -> Option<u32> {
+    pub(crate) fn armed_id(&self, session: &str) -> Option<u32> {
         let book = self.lock();
         let t = book.sessions.get(session)?;
         t.terminal_id.filter(|_| t.is_armed && t.wanted)
@@ -237,8 +234,7 @@ impl Terminals {
 
     /// Swaps this book's contents with `other`'s, both counted as changed
     /// (a remote coming into use, plan 20261028_03).
-    #[doc(hidden)]
-    pub fn swap_with(&self, other: &Terminals) {
+    pub(crate) fn swap_with(&self, other: &Terminals) {
         if std::ptr::eq(self, other) {
             return;
         }
@@ -248,8 +244,7 @@ impl Terminals {
     }
 
     /// Runs `f` on the book; counts a change when it says so.
-    #[doc(hidden)]
-    pub fn update<R>(&self, f: impl FnOnce(&mut Book) -> (R, bool)) -> R {
+    pub(crate) fn update<R>(&self, f: impl FnOnce(&mut Book) -> (R, bool)) -> R {
         let (r, changed) = f(&mut self.lock());
         if changed {
             self.changes.fetch_add(1, Ordering::AcqRel);
@@ -260,8 +255,7 @@ impl Terminals {
 
 /// What the state must do for the terminals.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum Act {
+pub(crate) enum Act {
     Open {
         session: String,
         cols_hint: Option<u16>,
@@ -309,8 +303,7 @@ pub enum Act {
 
 /// One mouse event, pane-local, as `terminal.mouse` carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct MouseEvent {
+pub(crate) struct MouseEvent {
     pub kind: TerminalMouseKind,
     pub col: u16,
     pub row: u16,
@@ -322,8 +315,7 @@ pub struct MouseEvent {
 const MOUSE_QUEUE: usize = 64;
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Book {
+pub(crate) struct Book {
     /// `hello` was answered on this connection.
     online: bool,
     /// The daemon's terminal mode, as last told; `None` means none.
@@ -416,8 +408,7 @@ impl Book {
     /// Arms `session`'s terminal for an input waiting on it, unless an arm
     /// is on its way: the first key, paste or choice tap arms (plan
     /// 20261103_01, decision 2).
-    #[doc(hidden)]
-    pub fn arm_for_input(&mut self, session: &str) -> Vec<Act> {
+    pub(crate) fn arm_for_input(&mut self, session: &str) -> Vec<Act> {
         let Some(t) = self.sessions.get_mut(session) else {
             return Vec::new();
         };
@@ -457,8 +448,7 @@ impl Book {
 
     /// `hello` was answered (`online`) with this terminal mode, or a
     /// `server.capabilities` changed it. Opens what is wanted.
-    #[doc(hidden)]
-    pub fn set_info(&mut self, info: Option<TerminalInfo>) -> (Vec<Act>, bool) {
+    pub(crate) fn set_info(&mut self, info: Option<TerminalInfo>) -> (Vec<Act>, bool) {
         let changed = !self.online || self.info != info;
         self.online = true;
         self.info = info;
@@ -508,8 +498,7 @@ impl Book {
 
     /// The connection closed: nothing is open on the next one until it is
     /// opened again, and no arm carries over.
-    #[doc(hidden)]
-    pub fn disconnected(&mut self) -> bool {
+    pub(crate) fn disconnected(&mut self) -> bool {
         let changed = self.online;
         self.online = false;
         self.early.clear();
@@ -523,8 +512,7 @@ impl Book {
     }
 
     /// The app opens the session's terminal.
-    #[doc(hidden)]
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         session: String,
         cols_hint: Option<u16>,
@@ -550,8 +538,7 @@ impl Book {
     }
 
     /// The app closes the session's terminal: it is forgotten.
-    #[doc(hidden)]
-    pub fn close(&mut self, session: &str) -> (Vec<Act>, bool) {
+    pub(crate) fn close(&mut self, session: &str) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.remove(session) else {
             return (Vec::new(), false);
         };
@@ -566,8 +553,7 @@ impl Book {
 
     /// Every terminal is closed and forgotten (its remote goes out of
     /// use).
-    #[doc(hidden)]
-    pub fn close_all(&mut self) -> (Vec<Act>, bool) {
+    pub(crate) fn close_all(&mut self) -> (Vec<Act>, bool) {
         let sessions: Vec<String> = self.sessions.keys().cloned().collect();
         let mut acts = Vec::new();
         let mut changed = false;
@@ -580,8 +566,7 @@ impl Book {
     }
 
     /// `terminal.open` was answered.
-    #[doc(hidden)]
-    pub fn opened(&mut self, session: &str, result: TerminalOpenResult) -> (Vec<Act>, bool) {
+    pub(crate) fn opened(&mut self, session: &str, result: TerminalOpenResult) -> (Vec<Act>, bool) {
         let terminal_id = result.terminal_id;
         let Some(t) = self.sessions.get_mut(session).filter(|t| t.opening) else {
             // Closed by the app meanwhile.
@@ -613,8 +598,7 @@ impl Book {
 
     /// `terminal.open` was refused. `no_method`: by an older daemon,
     /// which has no terminal mode.
-    #[doc(hidden)]
-    pub fn open_failed(
+    pub(crate) fn open_failed(
         &mut self,
         session: &str,
         message: String,
@@ -638,8 +622,7 @@ impl Book {
     }
 
     /// `terminal.closed` came.
-    #[doc(hidden)]
-    pub fn closed(&mut self, note: TerminalClosedParams) -> bool {
+    pub(crate) fn closed(&mut self, note: TerminalClosedParams) -> bool {
         let Some(t) = self
             .sessions
             .values_mut()
@@ -658,8 +641,7 @@ impl Book {
     }
 
     /// A frame came: shown, if it can be, and then acknowledged.
-    #[doc(hidden)]
-    pub fn frame(&mut self, frame: Frame) -> (Vec<Act>, bool) {
+    pub(crate) fn frame(&mut self, frame: Frame) -> (Vec<Act>, bool) {
         let terminal_id = frame.terminal_id;
         let Some(t) = self
             .sessions
@@ -693,8 +675,7 @@ impl Book {
     }
 
     /// The app arms keyboard input.
-    #[doc(hidden)]
-    pub fn arm(&mut self, session: &str) -> (Vec<Act>, bool) {
+    pub(crate) fn arm(&mut self, session: &str) -> (Vec<Act>, bool) {
         let allowed = self.info.is_some_and(|i| i.input);
         let Some(t) = self.sessions.get_mut(session) else {
             return (
@@ -735,8 +716,7 @@ impl Book {
 
     /// `terminal.input_arm` was answered: armed until disarmed (its
     /// `expires_in_s` is not used: the arm has no expiry), or refused.
-    #[doc(hidden)]
-    pub fn armed(&mut self, session: &str, result: Result<u32, String>) -> (Vec<Act>, bool) {
+    pub(crate) fn armed(&mut self, session: &str, result: Result<u32, String>) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.get_mut(session).filter(|t| t.arming) else {
             return (Vec::new(), false);
         };
@@ -767,8 +747,7 @@ impl Book {
     /// in flight. An open terminal that takes typing but is not armed is
     /// armed first, and the keys go once the arm is answered (plan
     /// 20261103_01, decision 2); refused here otherwise.
-    #[doc(hidden)]
-    pub fn send_keys(&mut self, session: &str, keys: &str) -> (Vec<Act>, bool) {
+    pub(crate) fn send_keys(&mut self, session: &str, keys: &str) -> (Vec<Act>, bool) {
         let armed = self.sessions.get(session).is_some_and(|t| t.is_armed);
         if !armed && let Err(act) = self.may_type(session, "terminal.input") {
             return (vec![act], true);
@@ -787,8 +766,7 @@ impl Book {
     /// is open (plan 20261103_01, decision 5.2): `terminal.choice_tap`,
     /// arming first as a key does. One in flight; a newer tap meanwhile
     /// replaces the one waiting.
-    #[doc(hidden)]
-    pub fn choice_tap(&mut self, session: &str, row: u16) -> (Vec<Act>, bool) {
+    pub(crate) fn choice_tap(&mut self, session: &str, row: u16) -> (Vec<Act>, bool) {
         let armed = self.sessions.get(session).is_some_and(|t| t.is_armed);
         if !armed && let Err(act) = self.may_type(session, "terminal.choice_tap") {
             return (vec![act], true);
@@ -827,8 +805,7 @@ impl Book {
     /// A `terminal.choice_tap` was answered: the option it picked is
     /// logged, as is a refusal (the row was no option), which shows no
     /// error; the tap waiting, if any, goes.
-    #[doc(hidden)]
-    pub fn choice_tapped(
+    pub(crate) fn choice_tapped(
         &mut self,
         session: &str,
         result: Result<String, String>,
@@ -871,8 +848,11 @@ impl Book {
 
     /// A `terminal.input` was answered: the next batch goes, or, refused,
     /// the rest are dropped.
-    #[doc(hidden)]
-    pub fn keys_sent(&mut self, session: &str, result: Result<(), String>) -> (Vec<Act>, bool) {
+    pub(crate) fn keys_sent(
+        &mut self,
+        session: &str,
+        result: Result<(), String>,
+    ) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.get_mut(session).filter(|t| t.keys_in_flight) else {
             return (Vec::new(), false);
         };
@@ -890,8 +870,7 @@ impl Book {
     /// The app scrolls the pane by `lines` (positive back into the
     /// scrollback): sent at once if no scroll is in flight, else added to
     /// what goes when it is answered. Refused here unless open and armed.
-    #[doc(hidden)]
-    pub fn scroll(&mut self, session: &str, lines: i32) -> (Vec<Act>, bool) {
+    pub(crate) fn scroll(&mut self, session: &str, lines: i32) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.get_mut(session) else {
             return (
                 vec![Act::Error(format!(
@@ -933,8 +912,7 @@ impl Book {
 
     /// A `terminal.scroll` was answered: its offset is kept and what was
     /// asked meanwhile goes, or, refused, that is dropped.
-    #[doc(hidden)]
-    pub fn scrolled(
+    pub(crate) fn scrolled(
         &mut self,
         session: &str,
         result: Result<TerminalScrollResult, String>,
@@ -968,8 +946,7 @@ impl Book {
     /// (a reopen asks for it), and sent to an open terminal unless it is
     /// the size last sent or one is in flight (then it goes when that is
     /// answered, the newest fit winning).
-    #[doc(hidden)]
-    pub fn resize(&mut self, session: &str, cols: u16, rows: u16) -> (Vec<Act>, bool) {
+    pub(crate) fn resize(&mut self, session: &str, cols: u16, rows: u16) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.get_mut(session).filter(|t| t.wanted) else {
             return (Vec::new(), false);
         };
@@ -1006,8 +983,7 @@ impl Book {
     /// A `terminal.resize` was answered: the newest fit goes if it is not
     /// the one sent. A refusal is only logged; `no_method` (an older
     /// daemon) stops resizes on this terminal.
-    #[doc(hidden)]
-    pub fn resized(
+    pub(crate) fn resized(
         &mut self,
         session: &str,
         result: Result<(), String>,
@@ -1034,8 +1010,7 @@ impl Book {
     /// The app sends a mouse event: queued, and sent if none is in flight.
     /// Refused here unless the daemon serves `terminal.mouse` and the
     /// terminal is open and armed.
-    #[doc(hidden)]
-    pub fn mouse(&mut self, session: &str, event: MouseEvent) -> (Vec<Act>, bool) {
+    pub(crate) fn mouse(&mut self, session: &str, event: MouseEvent) -> (Vec<Act>, bool) {
         let allowed = self.online && self.info.is_some_and(|i| i.mouse);
         let Some(t) = self.sessions.get_mut(session) else {
             return (
@@ -1092,8 +1067,11 @@ impl Book {
 
     /// A `terminal.mouse` was answered: the next event goes and the arm is
     /// extended, or, refused, the rest are dropped.
-    #[doc(hidden)]
-    pub fn mouse_sent(&mut self, session: &str, result: Result<(), String>) -> (Vec<Act>, bool) {
+    pub(crate) fn mouse_sent(
+        &mut self,
+        session: &str,
+        result: Result<(), String>,
+    ) -> (Vec<Act>, bool) {
         let Some(t) = self.sessions.get_mut(session).filter(|t| t.mouse_in_flight) else {
             return (Vec::new(), false);
         };
