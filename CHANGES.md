@@ -5510,3 +5510,42 @@ wire, the daemon and the app's version do not change. Work is on the
 branch `main-desktop`, in nine steps of one libflankr commit and one
 flankr-companion commit each. LSP remoting is not part of it and waits
 for libhardline's link-protocol plan.
+
+## 2026-12-05 18:13 EST — libflankr, steps 1 to 4: small departures
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`. Small
+departures needed to make the plan work, recorded under Rule 1.7:
+
+1. **Step 1: libflankr is a default member** of the workspace as well as a
+   member, as every other library crate is but flankr-audio.
+2. **Steps 2 and 4: tests that reach a moved module's private items move
+   with it.** The plan says flankr-companion's tests are not changed
+   except for a `use`. The unit tests inside `scan.rs`, `terminal.rs` and
+   `keys.rs` moved whole with their modules. Three `remote_state` tests
+   (`new_directories_and_files_are_private_from_the_start`,
+   `another_remotes_file_is_deleted` and
+   `an_app_wide_sessions_file_moves_to_the_active_remote`) used the store's
+   private helpers, so they are now libflankr's, ported to `RemoteStore`;
+   making those helpers public only for tests would add a test hook. The
+   other `remote_state` tests and every integration test in
+   `crates/flankr-companion/tests/` are unchanged.
+3. **Step 2: the state side of the terminals is public in libflankr, but
+   hidden, until steps 6 and 7.** `Act`, `MouseEvent`, `Book` and
+   `Terminals::{armed_id, swap_with, update}` are `#[doc(hidden)] pub`
+   while flankr-companion's `State` still drives them, and go back to
+   `pub(crate)` before libflankr 0.1.0. flankr-companion re-exports only
+   the three items its `terminal` had public, so it gains no path.
+4. **Step 4: `RemoteStore::delete_dir`.** Decision 8's `delete(table, key)`
+   and the old `delete(data_dir, id)` cannot share a name on one type, so
+   the folder's delete is `delete_dir`. `RemoteState::delete(data_dir, id)`
+   is unchanged. A value that no longer reads is logged as `<table>.<key>`
+   rather than in words.
+5. **Fixtures.** Steps 3 and 4 test against key files and a `state.redb`
+   written by flankr-companion 0.8.16's own code, from a throwaway example
+   run at the commit before each move and then deleted. 0.8.16 never
+   writes a `sessions.redb`, so that fixture is made as the existing test
+   makes one. The fixtures' keys exist only for the tests.
+6. **Dependencies.** libflankr has `qrcodeurl` and `tempfile` as
+   dev-dependencies, for the moved tests. flankr-companion no longer
+   depends on `png` and `rqrr` (step 2), and has `base64` and `redb` as
+   dev-dependencies only (step 4), since only its tests use them now.
