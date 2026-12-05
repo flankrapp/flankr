@@ -36,3 +36,5 @@ serde_json = "1"
 [dev-dependencies]
 # scan's tests build the QR code's data URL as flankr pair does.
 qrcodeurl = { path = "../qrcodeurl" }
+# keys' tests, and the 0.8.16 key files copied to a folder of their own.
+tempfile = "3"

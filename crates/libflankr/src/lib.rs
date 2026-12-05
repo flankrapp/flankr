@@ -19,6 +19,8 @@
 //!
 //! Its own modules:
 //!
+//! - [`keys`]: the key store and the list of paired remotes.
+//! - [`remote_state`]: what a client keeps per remote.
 //! - [`scan`]: reading a pairing input (URL, bare string or QR code).
 //! - [`terminal`]: the terminal mode's client half, [`terminal::Terminals`].
 
@@ -27,5 +29,7 @@ pub use libflankr_proto;
 pub use libflankr_term;
 pub use libhardline;
 
+pub mod keys;
+pub mod remote_state;
 pub mod scan;
 pub mod terminal;

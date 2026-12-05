@@ -1,0 +1,19 @@
+version = 1
+active = "cfdabe15f84d1296"
+
+[[remote]]
+id = "21a0a66f5a04d11d"
+name = "m4"
+public_key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+addresses = ["m4.tail1a2b3c.ts.net:7347", "100.64.0.4:7347"]
+session_id = "companion:s23"
+key_name = "noise.static"
+
+[[remote]]
+id = "cfdabe15f84d1296"
+name = "macbook"
+public_key = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="
+addresses = ["macbook.tail1a2b3c.ts.net:7347"]
+paired_at = 1796000000
+key_name = "noise.static.cfdabe15f84d1296"
+nickname = "Laptop"
