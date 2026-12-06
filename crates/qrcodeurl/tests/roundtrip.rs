@@ -189,6 +189,111 @@ fn terminal_size_and_colours() {
     assert_ne!(light, dark);
 }
 
+/// A terminal rendering as the picture a camera sees, `scale` pixels per
+/// module: each cell is two pixels, its upper and lower half, drawn `fg`
+/// where the half block covers it and `bg` where it does not. Escape
+/// sequences are dropped. Returns (width, height, luma).
+fn terminal_picture(text: &str, fg: u8, bg: u8, scale: usize) -> (usize, usize, Vec<u8>) {
+    let rows: Vec<Vec<(u8, u8)>> = text
+        .lines()
+        .map(|line| {
+            let mut cells = Vec::new();
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    // CSI: ESC [ parameters, then one final byte.
+                    assert_eq!(chars.next(), Some('['));
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                cells.push(match c {
+                    ' ' => (bg, bg),
+                    '▀' => (fg, bg),
+                    '▄' => (bg, fg),
+                    '█' => (fg, fg),
+                    other => panic!("unexpected {other:?}"),
+                });
+            }
+            cells
+        })
+        .collect();
+    let width = rows[0].len();
+    assert!(rows.iter().all(|r| r.len() == width));
+    let height = rows.len() * 2;
+    let mut luma = vec![0; width * scale * height * scale];
+    for (row, cells) in rows.iter().enumerate() {
+        for (x, &(top, bottom)) in cells.iter().enumerate() {
+            for (half, value) in [(0, top), (1, bottom)] {
+                let y = row * 2 + half;
+                for dy in 0..scale {
+                    let start = (y * scale + dy) * width * scale + x * scale;
+                    luma[start..start + scale].fill(value);
+                }
+            }
+        }
+    }
+    (width * scale, height * scale, luma)
+}
+
+/// What `rqrr` finds in a picture: `None` for no code at all.
+fn read_picture((width, height, luma): (usize, usize, Vec<u8>)) -> Option<String> {
+    let mut img =
+        rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
+    let grids = img.detect_grids();
+    assert!(grids.len() <= 1, "{} codes", grids.len());
+    grids.first().map(|grid| match grid.decode() {
+        Ok((_, text)) => text,
+        Err(e) => format!("<{e:?}>"),
+    })
+}
+
+#[test]
+fn black_on_white_terminal_reads_back_in_its_own_colours() {
+    for text in [pairing_like(136), pairing_url(184), pairing_url(241)] {
+        let qr = Qr::new(&text).unwrap();
+        let plain = qr.terminal(Terminal::DarkOnLight);
+        let painted = qr.terminal_black_on_white();
+        assert!(!painted.ends_with('\n'));
+        // Every line, quiet zone included, sets its colours and resets them,
+        // with nothing else added.
+        let lines: Vec<&str> = painted.lines().collect();
+        assert_eq!(lines.len(), (qr.modules() + 8).div_ceil(2));
+        for (line, plain) in lines.iter().zip(plain.lines()) {
+            let inner = line
+                .strip_prefix("\x1b[30;107m")
+                .and_then(|l| l.strip_suffix("\x1b[0m"))
+                .unwrap_or_else(|| panic!("{line:?}"));
+            assert_eq!(inner, plain);
+        }
+        // Black on white, as the line sets it, whatever the theme: it reads.
+        for scale in [2, 4, 8] {
+            assert_eq!(
+                read_picture(terminal_picture(&painted, 0, 255, scale)).as_deref(),
+                Some(text.as_str()),
+                "scale {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn uncoloured_dark_on_light_is_lost_on_a_dark_theme() {
+    // What `flankr pair` printed before: the dark modules in the theme's
+    // foreground. On a light theme it reads; on a dark theme the code is
+    // inverted and no code is found.
+    let text = pairing_url(184);
+    let plain = Qr::new(&text).unwrap().terminal(Terminal::DarkOnLight);
+    assert_eq!(
+        read_picture(terminal_picture(&plain, 0, 255, 4)).as_deref(),
+        Some(text.as_str())
+    );
+    assert_eq!(read_picture(terminal_picture(&plain, 230, 30, 4)), None);
+}
+
 #[test]
 fn inline_images() {
     let qr = Qr::new(&pairing_url(184)).unwrap();

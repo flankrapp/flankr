@@ -1,5 +1,7 @@
 //! Prints a QR code of the first argument: `--kitty` or `--iterm2` as an
-//! inline image, `--data-url` as a `data:` URL, else as terminal text.
+//! inline image, `--data-url` as a `data:` URL, `--black-on-white` as
+//! terminal text in colours of its own (as `flankr pair` prints it), else as
+//! terminal text in the terminal's colours.
 //!
 //! ```text
 //! cargo run -p qrcodeurl --example show -- --kitty 'flankr://example.ts.net:7347/pair#test'
@@ -14,7 +16,7 @@ fn main() {
         args.remove(0);
     }
     let Some(text) = args.first() else {
-        eprintln!("usage: show [--kitty|--iterm2|--data-url] <text>");
+        eprintln!("usage: show [--kitty|--iterm2|--data-url|--black-on-white] <text>");
         std::process::exit(2);
     };
     let qr = match Qr::new(text) {
@@ -28,6 +30,7 @@ fn main() {
         Some("--kitty") => print!("{}", qr.inline(Png::default(), Inline::Kitty)),
         Some("--iterm2") => print!("{}", qr.inline(Png::default(), Inline::Iterm2)),
         Some("--data-url") => println!("{}", qr.data_url(Png::default())),
+        Some("--black-on-white") => println!("{}", qr.terminal_black_on_white()),
         _ => print!("{}", qr.terminal(Terminal::default())),
     }
 }

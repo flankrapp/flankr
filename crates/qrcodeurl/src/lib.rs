@@ -20,6 +20,15 @@ use qrcode::{Color, EcLevel, QrCode, Version};
 /// The quiet zone of the terminal rendering, in modules.
 const TERMINAL_QUIET_ZONE: u32 = 4;
 
+/// What [`Qr::terminal_black_on_white`] sets before each line: SGR 30
+/// (black foreground) and SGR 107 (bright white background). Plain SGR, not
+/// 24-bit colour, so every terminal draws it.
+const BLACK_ON_WHITE: &str = "\x1b[30;107m";
+
+/// What [`Qr::terminal_black_on_white`] ends each line with: SGR 0, so the
+/// colours never carry past the code.
+const RESET: &str = "\x1b[0m";
+
 /// The kitty graphics protocol's largest chunk of base64.
 const KITTY_CHUNK: usize = 4096;
 
@@ -212,6 +221,20 @@ impl Qr {
                 .light_color(Dense1x2::Dark);
         }
         renderer.build()
+    }
+
+    /// Unicode half blocks, two modules per character cell, with a 4-module
+    /// quiet zone, in colours of its own: every line, quiet zone included,
+    /// sets a black foreground on a bright white background and ends with a
+    /// reset. The dark modules are the foreground, so the code is dark on
+    /// light whatever the terminal's theme. Lines are joined by `\n`, with
+    /// none after the last, as in [`Qr::terminal`].
+    pub fn terminal_black_on_white(&self) -> String {
+        self.terminal(Terminal::DarkOnLight)
+            .lines()
+            .map(|line| format!("{BLACK_ON_WHITE}{line}{RESET}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The escape sequence that shows the PNG at the cursor, then a newline.

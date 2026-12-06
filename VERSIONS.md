@@ -1675,3 +1675,15 @@ uses it as a git dependency. Its public API:
 - **Added:** `terminal`: `Terminals`, `TerminalStatus` and `key_batches`.
 - No feature is on by default; with none, the crate does no I/O and
   needs no async runtime.
+
+## qrcodeurl 0.1.1 — 2026-12-05 (the commit tagged `qrcodeurl-v0.1.1`)
+
+The first separately numbered version of the workspace crate `qrcodeurl`,
+a path dependency of flankr, flankr-companion and libflankr, not
+published. Its tags carry the crate's name.
+
+- **Added:** `Qr::terminal_black_on_white`, the terminal rendering in
+  colours of its own: every line, quiet zone included, sets a black
+  foreground on a bright white background (SGR `30;107`) and ends with a
+  reset (SGR `0`), so the code is dark on light whatever the terminal's
+  theme. `Qr::terminal` and `Terminal` are unchanged.
