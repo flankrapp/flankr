@@ -1687,3 +1687,14 @@ published. Its tags carry the crate's name.
   foreground on a bright white background (SGR `30;107`) and ends with a
   reset (SGR `0`), so the code is dark on light whatever the terminal's
   theme. `Qr::terminal` and `Terminal` are unchanged.
+
+## qrcodeurl 0.1.2 — 2026-12-05 (the commit tagged `qrcodeurl-v0.1.2`)
+
+- **Changed (a fix):** `Qr::terminal_black_on_white` fills every cell with
+  its two modules' colours: the background is the bottom module (SGR 40
+  or 107) and an upper half block `▀` in the foreground (SGR 30 or 97) the
+  top one, or a space where they match. The line spacing a terminal adds
+  below a glyph takes the background, so it no longer draws a light line
+  through every row of the code. Lines still start with SGR `30;107` and
+  end with SGR `0`; the glyphs within them are no longer those of
+  `Qr::terminal`.

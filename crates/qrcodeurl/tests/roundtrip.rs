@@ -189,32 +189,53 @@ fn terminal_size_and_colours() {
     assert_ne!(light, dark);
 }
 
-/// A terminal rendering as the picture a camera sees, `scale` pixels per
-/// module: each cell is two pixels, its upper and lower half, drawn `fg`
-/// where the half block covers it and `bg` where it does not. Escape
-/// sequences are dropped. Returns (width, height, luma).
-fn terminal_picture(text: &str, fg: u8, bg: u8, scale: usize) -> (usize, usize, Vec<u8>) {
-    let rows: Vec<Vec<(u8, u8)>> = text
+/// A picture of terminal text as a terminal draws it: each cell `scale`
+/// pixels wide and `2 * scale + gap` tall, its glyph's upper and lower
+/// halves `scale` rows each, then `gap` rows of line spacing in the cell's
+/// background. SGR 30 and 97 set the foreground black and white, 40 and 107
+/// the background, and 0 resets them to the theme's `fg` and `bg`.
+fn terminal_picture(
+    text: &str,
+    fg: u8,
+    bg: u8,
+    scale: usize,
+    gap: usize,
+) -> (usize, usize, Vec<u8>) {
+    let rows: Vec<Vec<(u8, u8, u8)>> = text
         .lines()
         .map(|line| {
+            let (mut fore, mut back) = (fg, bg);
             let mut cells = Vec::new();
             let mut chars = line.chars();
             while let Some(c) = chars.next() {
                 if c == '\x1b' {
                     // CSI: ESC [ parameters, then one final byte.
                     assert_eq!(chars.next(), Some('['));
+                    let mut params = String::new();
                     for c in chars.by_ref() {
                         if c.is_ascii_alphabetic() {
+                            assert_eq!(c, 'm');
                             break;
+                        }
+                        params.push(c);
+                    }
+                    for p in params.split(';') {
+                        match p {
+                            "0" | "" => (fore, back) = (fg, bg),
+                            "30" => fore = 0,
+                            "97" => fore = 255,
+                            "40" => back = 0,
+                            "107" => back = 255,
+                            other => panic!("unexpected SGR {other}"),
                         }
                     }
                     continue;
                 }
                 cells.push(match c {
-                    ' ' => (bg, bg),
-                    '▀' => (fg, bg),
-                    '▄' => (bg, fg),
-                    '█' => (fg, fg),
+                    ' ' => (back, back, back),
+                    '▀' => (fore, back, back),
+                    '▄' => (back, fore, back),
+                    '█' => (fore, fore, back),
                     other => panic!("unexpected {other:?}"),
                 });
             }
@@ -223,20 +244,23 @@ fn terminal_picture(text: &str, fg: u8, bg: u8, scale: usize) -> (usize, usize, 
         .collect();
     let width = rows[0].len();
     assert!(rows.iter().all(|r| r.len() == width));
-    let height = rows.len() * 2;
-    let mut luma = vec![0; width * scale * height * scale];
+    let cell = 2 * scale + gap;
+    let (w, h) = (width * scale, rows.len() * cell);
+    let mut luma = vec![0; w * h];
     for (row, cells) in rows.iter().enumerate() {
-        for (x, &(top, bottom)) in cells.iter().enumerate() {
-            for (half, value) in [(0, top), (1, bottom)] {
-                let y = row * 2 + half;
-                for dy in 0..scale {
-                    let start = (y * scale + dy) * width * scale + x * scale;
-                    luma[start..start + scale].fill(value);
-                }
+        for (x, &(top, bottom, spacing)) in cells.iter().enumerate() {
+            for dy in 0..cell {
+                let value = match dy / scale {
+                    0 => top,
+                    1 => bottom,
+                    _ => spacing,
+                };
+                let start = (row * cell + dy) * w + x * scale;
+                luma[start..start + scale].fill(value);
             }
         }
     }
-    (width * scale, height * scale, luma)
+    (w, h, luma)
 }
 
 /// What `rqrr` finds in a picture: `None` for no code at all.
@@ -255,43 +279,67 @@ fn read_picture((width, height, luma): (usize, usize, Vec<u8>)) -> Option<String
 fn black_on_white_terminal_reads_back_in_its_own_colours() {
     for text in [pairing_like(136), pairing_url(184), pairing_url(241)] {
         let qr = Qr::new(&text).unwrap();
-        let plain = qr.terminal(Terminal::DarkOnLight);
         let painted = qr.terminal_black_on_white();
         assert!(!painted.ends_with('\n'));
-        // Every line, quiet zone included, sets its colours and resets them,
-        // with nothing else added.
+        // Every line starts in the quiet zone's colours and resets them.
         let lines: Vec<&str> = painted.lines().collect();
         assert_eq!(lines.len(), (qr.modules() + 8).div_ceil(2));
-        for (line, plain) in lines.iter().zip(plain.lines()) {
-            let inner = line
-                .strip_prefix("\x1b[30;107m")
-                .and_then(|l| l.strip_suffix("\x1b[0m"))
-                .unwrap_or_else(|| panic!("{line:?}"));
-            assert_eq!(inner, plain);
+        for line in &lines {
+            assert!(line.starts_with("\x1b[30;107m"), "{line:?}");
+            assert!(line.ends_with("\x1b[0m"), "{line:?}");
         }
-        // Black on white, as the line sets it, whatever the theme: it reads.
-        for scale in [2, 4, 8] {
-            assert_eq!(
-                read_picture(terminal_picture(&painted, 0, 255, scale)).as_deref(),
-                Some(text.as_str()),
-                "scale {scale}"
-            );
+        // Its own colours, on a light theme and a dark one, with and without
+        // line spacing under each row: it reads.
+        for (fg, bg) in [(0, 255), (230, 30)] {
+            for scale in [2, 4, 8] {
+                for gap in [0, scale / 2, scale] {
+                    assert_eq!(
+                        read_picture(terminal_picture(&painted, fg, bg, scale, gap)).as_deref(),
+                        Some(text.as_str()),
+                        "theme {fg} on {bg}, scale {scale}, gap {gap}"
+                    );
+                }
+            }
         }
     }
 }
 
 #[test]
 fn uncoloured_dark_on_light_is_lost_on_a_dark_theme() {
-    // What `flankr pair` printed before: the dark modules in the theme's
-    // foreground. On a light theme it reads; on a dark theme the code is
-    // inverted and no code is found.
+    // What `flankr pair` printed before 0.12.3: the dark modules in the
+    // theme's foreground. On a light theme it reads; on a dark theme the
+    // code is inverted and no code is found.
     let text = pairing_url(184);
     let plain = Qr::new(&text).unwrap().terminal(Terminal::DarkOnLight);
     assert_eq!(
-        read_picture(terminal_picture(&plain, 0, 255, 4)).as_deref(),
+        read_picture(terminal_picture(&plain, 0, 255, 4, 0)).as_deref(),
         Some(text.as_str())
     );
-    assert_eq!(read_picture(terminal_picture(&plain, 230, 30, 4)), None);
+    assert_eq!(read_picture(terminal_picture(&plain, 230, 30, 4, 0)), None);
+}
+
+#[test]
+fn glyphs_in_one_colour_are_split_by_line_spacing() {
+    // What `flankr pair` 0.12.3 printed: the same glyphs in black on white,
+    // so the line spacing below each row is white, through dark modules too.
+    let text = pairing_url(184);
+    let plain = Qr::new(&text).unwrap().terminal(Terminal::DarkOnLight);
+    let painted: Vec<String> = plain
+        .lines()
+        .map(|l| format!("\x1b[30;107m{l}\x1b[0m"))
+        .collect();
+    let painted = painted.join("\n");
+    assert_eq!(
+        read_picture(terminal_picture(&painted, 230, 30, 4, 0)).as_deref(),
+        Some(text.as_str())
+    );
+    for gap in [1, 2, 4] {
+        assert_eq!(
+            read_picture(terminal_picture(&painted, 230, 30, 4, gap)),
+            None,
+            "gap {gap}"
+        );
+    }
 }
 
 #[test]

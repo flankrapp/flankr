@@ -20,10 +20,14 @@ use qrcode::{Color, EcLevel, QrCode, Version};
 /// The quiet zone of the terminal rendering, in modules.
 const TERMINAL_QUIET_ZONE: u32 = 4;
 
-/// What [`Qr::terminal_black_on_white`] sets before each line: SGR 30
-/// (black foreground) and SGR 107 (bright white background). Plain SGR, not
-/// 24-bit colour, so every terminal draws it.
+/// What [`Qr::terminal_black_on_white`] sets for a cell whose bottom module
+/// is light: SGR 30 (black foreground) and SGR 107 (bright white
+/// background). Plain SGR, not 24-bit colour, so every terminal draws it.
 const BLACK_ON_WHITE: &str = "\x1b[30;107m";
+
+/// What [`Qr::terminal_black_on_white`] sets for a cell whose bottom module
+/// is dark: SGR 97 (bright white foreground) and SGR 40 (black background).
+const WHITE_ON_BLACK: &str = "\x1b[97;40m";
 
 /// What [`Qr::terminal_black_on_white`] ends each line with: SGR 0, so the
 /// colours never carry past the code.
@@ -224,17 +228,47 @@ impl Qr {
     }
 
     /// Unicode half blocks, two modules per character cell, with a 4-module
-    /// quiet zone, in colours of its own: every line, quiet zone included,
-    /// sets a black foreground on a bright white background and ends with a
-    /// reset. The dark modules are the foreground, so the code is dark on
-    /// light whatever the terminal's theme. Lines are joined by `\n`, with
+    /// quiet zone, in colours of its own: black and bright white, whatever
+    /// the terminal's theme. Each cell's background is its bottom module and
+    /// an upper half block `▀` in the foreground its top one (a space where
+    /// they match), so every pixel of the cell, the line spacing a terminal
+    /// adds below the glyph included, belongs to a module: no light gaps
+    /// split the rows. Colours are set where they change, each line starts
+    /// with them and ends with a reset, and lines are joined by `\n`, with
     /// none after the last, as in [`Qr::terminal`].
     pub fn terminal_black_on_white(&self) -> String {
-        self.terminal(Terminal::DarkOnLight)
-            .lines()
-            .map(|line| format!("{BLACK_ON_WHITE}{line}{RESET}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let quiet = TERMINAL_QUIET_ZONE as usize;
+        let modules = self.modules();
+        let side = modules + 2 * quiet;
+        let dark = |x: usize, y: usize| {
+            let inside =
+                (quiet..quiet + modules).contains(&x) && (quiet..quiet + modules).contains(&y);
+            inside && self.code[(x - quiet, y - quiet)] == Color::Dark
+        };
+        let mut lines = Vec::with_capacity(side.div_ceil(2));
+        for y in (0..side).step_by(2) {
+            let mut line = String::new();
+            let mut colours = None;
+            for x in 0..side {
+                let (top, bottom) = (dark(x, y), dark(x, y + 1));
+                let wanted = if bottom {
+                    WHITE_ON_BLACK
+                } else {
+                    BLACK_ON_WHITE
+                };
+                if colours != Some(wanted) {
+                    line.push_str(wanted);
+                    colours = Some(wanted);
+                }
+                // The foreground is black over a light bottom, white over a
+                // dark one: the half block is drawn only when the top module
+                // differs from the bottom.
+                line.push(if top == bottom { ' ' } else { '▀' });
+            }
+            line.push_str(RESET);
+            lines.push(line);
+        }
+        lines.join("\n")
     }
 
     /// The escape sequence that shows the PNG at the cursor, then a newline.
