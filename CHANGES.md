@@ -5708,3 +5708,19 @@ The step's **Done when**: the companion's `tests/connection.rs`,
 `drive` on tokio and on async-io, and deliver a message while a write
 is held; the app checks. Running `examples/text.rs` against a live
 daemon is still to be done.
+
+## 2026-12-05 20:13 EST — libflankr, step 9: the agents example and 0.1.0
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 9 as
+the 19:11 EST amendment numbers it. Small departures, under Rule 1.7:
+
+1. **`examples/agents.rs` takes `--keys`, `--socket` and `--watch`**
+   besides decision 14's `--plugin`. It is tested against a daemon on a
+   Unix socket in its own test; run against the daemon on the Mac mini,
+   it listed the plugins and 42 agents, and its planning plugin call
+   was answered that no project was open, as the plugin answers a
+   client that has not opened a session.
+2. **libflankr's documentation is in its crate docs** (features, writing
+   a client, the example), not a README section.
+3. **`version = "0.1.0"` was set in step 1,** so the tag
+   `libflankr-v0.1.0` marks the commit with the `VERSIONS.md` entry.
