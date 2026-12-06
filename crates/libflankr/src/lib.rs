@@ -35,6 +35,7 @@ pub use libhardline;
 pub mod blob;
 pub mod core;
 pub mod keys;
+pub mod net;
 pub mod output;
 pub mod remote_state;
 pub mod scan;
