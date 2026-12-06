@@ -5754,3 +5754,30 @@ report in `docs/OWNER_REPORTS.md` that the terminal QR still does not scan:
    The app's decoder is fixed separately in libmobile 0.5.7, which tries
    the inverted frame when the normal one finds no code; it reaches the app
    only when the app moves to a libmorph that takes it.
+
+## 2026-12-05 20:54 EST — The terminal QR without line-spacing gaps
+
+Follows the addendum "The terminal QR in colours of its own" (2026-12-05
+20:36 EST), for the same report in `docs/OWNER_REPORTS.md`; the terminal
+QR and camera blob normalization plan stays Implemented and unchanged.
+
+1. **What the phone saw.** With 0.12.3 the owner pointed the S23 at
+   `flankr pair`'s code in Terminal.app, black on white as intended. A
+   screenshot of the camera view shows a light line through every text
+   row: the line spacing below each glyph is drawn in the cell's
+   background, white, through dark modules too. rqrr, Apple's Vision
+   (`VNDetectBarcodesRequest`) and `CIDetector` all find no code in six
+   such screenshots, before and after libmobile's gap repair. In terminal
+   mode, the one the app uses, that repair changes nothing in a photo,
+   because it needs the gap rows free of dark pixels across the whole frame
+   and the desktop around the window is dark.
+2. **The fix.** `qrcodeurl::Qr::terminal_black_on_white` sets each cell's
+   background to its bottom module and draws its top module as `▀` in the
+   foreground (a space where the two match), so every pixel of the cell,
+   line spacing included, belongs to a module.
+3. **The test.** `crates/qrcodeurl/tests/roundtrip.rs` draws terminal text
+   with `gap` rows of line spacing per cell. The new rendering reads on
+   light and dark themes at 2, 4 and 8 pixels per module, with no gap, half
+   a module and a whole one. The 0.12.3 rendering reads with no gap and is
+   not found with a gap of 1, 2 or 4 pixels at 4 per module.
+4. **Versions.** qrcodeurl 0.1.2 and the daemon 0.12.4, both fixes.
