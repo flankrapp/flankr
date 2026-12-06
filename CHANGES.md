@@ -5616,3 +5616,52 @@ tokio and async-io and the companion's dedicated thread (`Client`)
 behind the features `tokio`, `async-io` and `thread`. Steps 1 to 6 are
 unchanged; step 7 is the machine, step 8 the drivers, and the example,
 the 0.1.0 release and the companion's 0.8.17 follow as steps 9 and 10.
+
+## 2026-12-05 19:35 EST — libflankr, step 7: the sans-IO Net as built
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 7 as
+amended at 2026-12-05 19:11 EST, in three rounds (sessions and routing;
+the link, socket lines, writes and backoff; pairing, check and revoke).
+No new libhardline rev or feature was needed: everything comes from
+rev cf596d5 with `default-features = false`. Small departures, under
+Rule 1.7:
+
+1. **`Session` is larger than decision 12's sketch:** what the
+   connection thread asks of a session (`new` with `type Config` and the
+   preview cache, `in_background`, `remove`, `trade_terminals`,
+   `online`, `session_id`/`set_session_id`, and with defaults
+   `wall_clock`, `replay`, `leave_foreground`, `restore_agents`,
+   `take_new_list`, `lists`, `restore_view`, `keep_view`,
+   `take_last_session`). There is no `hello_request`: probes build
+   theirs from `Core::probe_hello_request`.
+2. **`NetInput` has `Unpair`,** for removing the active remote through
+   its session.
+3. **The clock is `NetIn::Tick { now, unix }`,** since saved views, the
+   last session and `paired_at` carry the wall clock; `start(now, unix)`
+   takes the first time. A driver gives a Tick before an input when time
+   has moved. The session's `tick` runs on the `TICK` cadence.
+4. **`NetConfig`** is the runtime-free part of `ClientConfig` (no voice,
+   no dictation silence, no defaults); `ClientConfig` builds on it in
+   step 8.
+5. **One output queue,** in the order the old thread sent everything.
+6. **A kept `ActiveKept` input is replayed as given,** `DrawerShown(false)`
+   too; for the companion's `State` this changes nothing.
+7. **`Net::link_bytes()`** counts the bytes both ways in the machine, in
+   place of the thread's shared counter, for `Client` in step 8.
+8. **Writes awaiting `Written` are listed per connection,** the link's
+   own handshake writes among them, so a late handshake `Written` is
+   never taken for a message's.
+9. **`offline` gives `NetOut::Close` whenever the link was busy,** also
+   after a `DialFailed` or `Closed`, where it is redundant.
+10. **`DialFailed`'s text reaches `Connection` as `io::ErrorKind::Other`**
+    and is only logged; a timeout is `TimedOut`.
+11. **`PAIRING_RETRY`, `PAIRING_WINDOW`, `REVOKE_TIMEOUT`, `CHECK_TIMEOUT`
+    and `RESULT_GRACE` are public in `libflankr::net`,** as they are in
+    the companion; `UNPAIR_WAIT` stays private.
+12. **A pairing request that cannot start ends with `PairFailed`,** and a
+    probe that cannot start counts as not reached; neither happens with
+    a checked device name and valid keys.
+
+The step's **Done when** is covered by 24 tests in `net`, driven by
+scripted `NetIn`s with an in-memory key store and libhardline's server
+side of the handshake, with no runtime.
