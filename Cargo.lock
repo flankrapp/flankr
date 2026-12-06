@@ -1433,7 +1433,6 @@ dependencies = [
  "libflankr_blob",
  "libflankr_proto",
  "libflankr_term",
- "libhardline",
  "log",
  "qrcodeurl",
  "redb",

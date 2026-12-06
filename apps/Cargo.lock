@@ -1174,11 +1174,9 @@ dependencies = [
  "libflankr_blob",
  "libflankr_proto",
  "libflankr_term",
- "libhardline",
  "log",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1706,6 +1704,7 @@ dependencies = [
  "rqrr",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

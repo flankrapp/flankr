@@ -680,20 +680,9 @@ impl Dictation {
     }
 }
 
-/// The device-code fallback of a pairing ([`Event::PairingWords`]): for a
-/// phone that cannot reach the daemon directly (plan 20261028_01, the
-/// 14:37 EDT amendment, item 2). The pairing screen keeps it in Details.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceCodeFallback {
-    /// This phone's device code, `flankrkey1…`, to paste into
-    /// `flankr pair` (with a Copy button).
-    pub code: String,
-    /// The remote is already in the list and this phone's key for it was
-    /// lost, so this is a new key. The daemon still lists the old one under
-    /// this device's name, and adds this code only with
-    /// `flankr pair --replace` (the 14:37 EDT amendment, item 4).
-    pub replace: bool,
-}
+/// The device-code fallback of a pairing ([`Event::PairingWords`]):
+/// libflankr's, which makes it.
+pub use libflankr::net::DeviceCodeFallback;
 
 /// What the client tells the app. Not exhaustive: a later variant is not
 /// a breaking change (plan 20261028_03, the 18:48 EDT amendment, item 6).

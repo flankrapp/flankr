@@ -2,7 +2,9 @@
 //! the client side of `flankr.companion` apart from audio and UI.
 //!
 //! [`Companion`] is a worker in libvoicexn's style. A `net` thread keeps a
-//! connection to the daemon and runs the logic of [`client::State`]; the app
+//! connection to the daemon and runs the logic of [`client::State`], as
+//! libflankr's `Client` (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md,
+//! decision 13); the app
 //! [`send`](Companion::send)s it [`Input`]s and [`poll`](Companion::poll)s
 //! its [`Event`]s.
 //!
@@ -26,19 +28,18 @@ pub mod blob;
 pub mod client;
 pub mod cross;
 pub mod keys;
-mod net;
 pub mod policy;
 pub mod remote_state;
 pub mod scan;
+mod session;
 pub mod terminal;
 pub mod view;
 pub mod wire;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
-use std::thread;
 use std::time::Duration;
+
+use libflankr::{Client, ClientConfig};
 
 pub use blob::{Attachment, PREVIEW_CACHE_MAX, PreviewCache};
 pub use client::{
@@ -50,7 +51,9 @@ pub use keys::{
     FileKeyStore, KeyStore, LEGACY_KEY_NAME, MAX_REMOTES, NICKNAME_MAX, RemoteId, RemoteInfo,
     Remotes, ServerRecord, base_hostname, fingerprint_hex,
 };
-pub use net::{
+// The connections' own, now libflankr's (the plan's decision 12).
+pub use libflankr::client::{default_device_name, default_socket_path, device_name_from};
+pub use libflankr::net::{
     Backoff, CHECK_TIMEOUT, PAIRING_RETRY, PAIRING_WINDOW, RESULT_GRACE, REVOKE_TIMEOUT,
 };
 pub use remote_state::{LastSession, RemoteState};
@@ -126,64 +129,29 @@ impl CompanionConfig {
         }
     }
 
-    /// Where the preview cache's `libmobile-share/` goes: `cache_dir`,
-    /// else `data_dir`'s `cache/`, else the system's temp folder.
-    pub(crate) fn preview_cache_dir(&self) -> PathBuf {
-        self.cache_dir
-            .clone()
-            .or_else(|| self.data_dir.as_ref().map(|d| d.join("cache")))
-            .unwrap_or_else(|| std::env::temp_dir().join("flankr-companion"))
+    /// libflankr's part: all but [`voice`](Self::voice) and
+    /// [`dictation_silence`](Self::dictation_silence).
+    fn client_config(&self) -> ClientConfig {
+        ClientConfig {
+            client: self.client.clone(),
+            device_name: self.device_name.clone(),
+            socket: self.socket.clone(),
+            backoff_initial: self.backoff_initial,
+            backoff_max: self.backoff_max,
+            data_dir: self.data_dir.clone(),
+            pairing_window: self.pairing_window,
+            cache_dir: self.cache_dir.clone(),
+            loopback_pairing: self.loopback_pairing,
+        }
     }
-}
-
-/// The machine's hostname as a device name (see [`device_name_from`]), or
-/// `companion`.
-pub fn default_device_name() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`,
-    // which is valid and owned.
-    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-    let host = if ok {
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..end]).into_owned()
-    } else {
-        String::new()
-    };
-    device_name_from(&host).unwrap_or_else(|| "companion".to_string())
-}
-
-/// A device name from a hostname: its first label, lowercased, with any
-/// character but ASCII letters, digits, `-` and `_` dropped, cut to 32
-/// bytes. `None` if nothing is left.
-pub fn device_name_from(host: &str) -> Option<String> {
-    let label = host.trim().split('.').next().unwrap_or("");
-    let name: String = label
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(libflankr_proto::link::DEVICE_NAME_MAX)
-        .collect();
-    (!name.is_empty()).then_some(name)
-}
-
-/// `~/.config/flankr/flankr.sock`, where `flankr serve` listens by default.
-pub fn default_socket_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".config")
-        .join("flankr")
-        .join("flankr.sock")
 }
 
 /// The client: the `net` thread and its two channels. Dropping it stops
 /// the thread.
 pub struct Companion {
-    inputs: tokio::sync::mpsc::UnboundedSender<Input>,
-    events: mpsc::Receiver<Event>,
-    /// The `net` thread's count of bytes over the link.
-    bytes: Arc<AtomicU64>,
-    /// The terminals the `net` thread keeps (plan 20261027_07, step 4).
-    terminals: Arc<Terminals>,
+    /// The `net` thread, with each link's [`client::State`] as its
+    /// session.
+    client: Client<client::State>,
 }
 
 impl Companion {
@@ -205,32 +173,9 @@ impl Companion {
         keys: Box<dyn KeyStore>,
         tap: impl Fn(&Event, u64) + Send + 'static,
     ) -> Self {
-        let (inputs, inputs_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (events_tx, events) = mpsc::channel();
-        let bytes = Arc::new(AtomicU64::new(0));
-        let counted = Arc::clone(&bytes);
-        let terminals = Arc::new(Terminals::default());
-        let kept = Arc::clone(&terminals);
-        thread::Builder::new()
-            .name("net".into())
-            .spawn(move || {
-                net::run(
-                    config,
-                    keys,
-                    inputs_rx,
-                    events_tx,
-                    counted,
-                    kept,
-                    Box::new(tap),
-                )
-            })
-            .expect("spawning the net thread");
-        Companion {
-            inputs,
-            events,
-            bytes,
-            terminals,
-        }
+        let client =
+            Client::spawn_tapped(config.client_config(), config.dictation_silence, keys, tap);
+        Companion { client }
     }
 
     /// The terminals (plan 20261027_07, step 4): read from any thread.
@@ -239,7 +184,7 @@ impl Companion {
     /// ([`Terminals::changes`]) to redraw on. The `net` thread writes them;
     /// each read takes a short lock.
     pub fn terminals(&self) -> &Terminals {
-        &self.terminals
+        self.client.terminals()
     }
 
     /// Opens the session's terminal ([`Input::TerminalOpen`]): frames
@@ -337,22 +282,21 @@ impl Companion {
     /// each link message's plaintext (CHANGES.md, 2026-10-24 12:59 EDT,
     /// item 3, "n MB this session").
     pub fn link_bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
+        self.client.link_bytes()
     }
 
     pub fn send(&self, input: Input) {
-        // The thread only exits once this sender is dropped.
-        let _ = self.inputs.send(input);
+        self.client.send(input);
     }
 
     /// The events so far, without waiting.
     pub fn poll(&self) -> impl Iterator<Item = Event> + '_ {
-        self.events.try_iter()
+        self.client.poll()
     }
 
     /// Waits up to `timeout` for the next event.
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Event> {
-        self.events.recv_timeout(timeout).ok()
+        self.client.wait_timeout(timeout)
     }
 }
 
@@ -372,5 +316,14 @@ mod tests {
         assert_eq!(device_name_from(""), None);
         assert_eq!(device_name_from("..."), None);
         assert!(DeviceCode::valid_name(&default_device_name()));
+    }
+
+    #[test]
+    fn backoff_doubles_to_30_s_and_resets() {
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+        let secs: Vec<u64> = (0..7).map(|_| b.next_delay().as_secs()).collect();
+        assert_eq!(secs, vec![1, 2, 4, 8, 16, 30, 30]);
+        b.reset();
+        assert_eq!(b.next_delay(), Duration::from_secs(1));
     }
 }

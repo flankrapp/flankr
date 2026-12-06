@@ -8,12 +8,9 @@ license = "Apache-2.0"
 [dependencies]
 # The client side that is not about voice: pairing input, terminals and,
 # step by step, the rest (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md).
-libflankr = { path = "../libflankr" }
+# The connections, on libflankr's `net` thread (the plan's decision 13).
+libflankr = { path = "../libflankr", features = ["thread"] }
 libflankr_proto = { path = "../libflankr_proto", features = ["link"] }
-# The remotes list, the file vault and blob store, the pairing input
-# reader, Backoff and TCP dialing (plan 20261119_02, step 8): the same
-# rev as every flankr crate.
-libhardline = { git = "https://github.com/tmzt/libhardline", rev = "cf596d5ff850744c4c630a4d4a0b4e8f840b3b5f", default-features = false, features = ["tokio", "files"] }
 # The terminal mode's frames and Screen (plan 20261027_07, step 4).
 libflankr_term = { path = "../libflankr_term" }
 # Binary transfers over the link's kind 2: the encoding, the transfer
@@ -23,9 +20,8 @@ libflankr_blob = { path = "../libflankr_blob" }
 flankr-speech = { path = "../flankr-speech" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
 log = "0.4"
-# The default device name is the hostname.
+# The local time of day, read on each tick.
 libc = "0.2"
 
 [dev-dependencies]

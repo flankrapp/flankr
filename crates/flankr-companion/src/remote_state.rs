@@ -54,7 +54,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 /// The table and key of the last session's view.
-const VIEW: &str = "view";
+pub(crate) const VIEW: &str = "view";
 
 /// A remote's open state database. Dropping it closes the file.
 pub struct RemoteState {
