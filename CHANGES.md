@@ -5724,3 +5724,33 @@ the 19:11 EST amendment numbers it. Small departures, under Rule 1.7:
    a client, the example), not a README section.
 3. **`version = "0.1.0"` was set in step 1,** so the tag
    `libflankr-v0.1.0` marks the commit with the `VERSIONS.md` entry.
+
+## 2026-12-05 20:36 EST — The terminal QR in colours of its own
+
+Plan: half-height terminal QR codes and camera-side QR row normalization
+(`docs/design/20261116_01_TERMINAL_QR_AND_CAMERA_BLOB_NORMALIZATION_PLAN.md`),
+which is Implemented and stays as it is. A fix after it, from the owner's
+report in `docs/OWNER_REPORTS.md` that the terminal QR still does not scan:
+
+1. **The cause.** The 2026-11-16 13:21 EST addendum chose
+   `Terminal::DarkOnLight`, which draws the dark modules in the terminal's
+   own foreground. On a dark theme the foreground is light, so the code
+   came out light on dark, and the app's decoder (rqrr 0.11, in libmobile's
+   `src/camera/qr/scan.rs`) finds only dark-on-light codes.
+2. **The fix.** qrcodeurl 0.1.1 adds `Qr::terminal_black_on_white`: the same
+   half blocks, each line wrapped in SGR `30;107` (black on bright white)
+   and SGR `0`, the quiet zone included, so no colour carries past a line
+   break or a pane edge. Plain SGR, not 24-bit colour: flankr does not
+   detect the terminal's colour support, and every terminal draws these.
+   `flankr pair` (`Shown::new` in `src/pair.rs`) uses it. `Terminal` is an
+   exhaustive public enum, so a new method, not a new variant, keeps the
+   change additive.
+3. **The test.** qrcodeurl's `tests/roundtrip.rs` turns the rendered text
+   into a picture, two pixels per cell in the colours the lines set, and
+   reads it back with rqrr at 2, 4 and 8 pixels per module; it also shows
+   the old rendering read on a light theme and lost on a dark one.
+4. **Versions.** qrcodeurl 0.1.1 (additive) with its `VERSIONS.md` entry;
+   the daemon 0.12.3 (a fix, held at 0.12.x) with its `UPDATES.md` entry.
+   The app's decoder is fixed separately in libmobile 0.5.7, which tries
+   the inverted frame when the normal one finds no code; it reaches the app
+   only when the app moves to a libmorph that takes it.
