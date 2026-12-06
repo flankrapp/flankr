@@ -26,6 +26,12 @@
 //! - [`remote_state`]: what a client keeps per remote.
 //! - [`scan`]: reading a pairing input (URL, bare string or QR code).
 //! - [`terminal`]: the terminal mode's client half, [`terminal::Terminals`].
+//! - [`net`]: the connections to every remote, sans-IO, [`net::Net`].
+//! - [`mod@drive`]: [`Net`](net::Net) run over a [`Runtime`], [`drive()`].
+//! - [`runtime`]: the runtimes, behind the features `tokio` and `async-io`.
+//!
+//! No feature is on by default: with none, the crate does no I/O of its
+//! own and needs no async runtime.
 
 pub use libflankr_blob;
 pub use libflankr_proto;
@@ -34,11 +40,14 @@ pub use libhardline;
 
 pub mod blob;
 pub mod core;
+pub mod drive;
 pub mod keys;
 pub mod net;
 pub mod output;
 pub mod remote_state;
+pub mod runtime;
 pub mod scan;
 pub mod terminal;
 
+pub use drive::{ReadHalf, Runtime, Stream, WriteHalf, drive};
 pub use output::Output;

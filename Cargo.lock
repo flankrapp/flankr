@@ -2346,7 +2346,12 @@ dependencies = [
 name = "libflankr"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
+ "async-net",
  "base64 0.22.1",
+ "futures-core",
+ "futures-lite",
  "libc",
  "libflankr_blob",
  "libflankr_proto",
@@ -2372,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "libflankr_proto"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "bip39",
  "blake2",

@@ -2001,7 +2001,7 @@ fn keep<I>(kept: &mut Vec<(&'static str, I)>, name: &'static str, input: I) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -2018,15 +2018,15 @@ mod tests {
 
     /// What the test sessions were told, in order, as `"<n> <what>"`.
     #[derive(Default)]
-    struct Log {
+    pub(crate) struct Log {
         next: usize,
-        lines: Vec<String>,
+        pub(crate) lines: Vec<String>,
     }
 
-    type Shared = Arc<Mutex<Log>>;
+    pub(crate) type Shared = Arc<Mutex<Log>>;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    enum In {
+    pub(crate) enum In {
         Net(NetInput),
         To(RemoteId, Box<In>),
         Setting(u8),
@@ -2046,10 +2046,14 @@ mod tests {
         Close,
         /// The session asks to connect now (a refresh).
         Reconnect,
+        /// Queues this many CHUNKs of 512 KiB, of transfer 9 (drive's
+        /// tests).
+        #[cfg_attr(not(any(feature = "tokio", feature = "async-io")), allow(dead_code))]
+        Big(u8),
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    enum Ev {
+    pub(crate) enum Ev {
         Net(NetEvent),
         Background(RemoteId, Box<Ev>),
         /// Session `n` saw this.
@@ -2064,7 +2068,7 @@ mod tests {
     }
 
     /// A session that logs what it is told and gives each input back.
-    struct Test {
+    pub(crate) struct Test {
         n: usize,
         log: Shared,
         terminals: Arc<Terminals>,
@@ -2144,6 +2148,11 @@ mod tests {
                 }
                 In::Close => out.push(Output::Close("no answer to a ping".into())),
                 In::Reconnect => out.push(Output::Reconnect),
+                In::Big(chunks) => {
+                    for _ in 0..chunks {
+                        self.binary.push((vec![0; 512 * 1024], Some(9)));
+                    }
+                }
                 _ => {}
             }
             out
@@ -2251,7 +2260,7 @@ mod tests {
     }
 
     /// The phone's keys, by name.
-    type Held = Arc<Mutex<HashMap<String, Arc<dyn StaticKey>>>>;
+    pub(crate) type Held = Arc<Mutex<HashMap<String, Arc<dyn StaticKey>>>>;
 
     impl KeyStore for Keys {
         fn remotes(&mut self) -> Result<Remotes, String> {
@@ -2318,6 +2327,26 @@ mod tests {
             list.first().map_or(record(1).id, |r| r.id),
             list.get(1).map_or(record(2).id, |r| r.id),
         );
+        let (mut net, log, stored, held) = machine(list, keys);
+        let out = net.start(Duration::ZERO, 1_000);
+        let rig = Rig {
+            net,
+            log,
+            stored,
+            a,
+            b,
+            held,
+            quiet: false,
+        };
+        (rig, out)
+    }
+
+    /// `Net` with `list` paired, the first active, and `keys`, not yet
+    /// started; its sessions' log, its stored list and its keys.
+    pub(crate) fn machine(
+        list: Vec<ServerRecord>,
+        keys: HashMap<String, Arc<dyn StaticKey>>,
+    ) -> (Net<Test>, Shared, Arc<Mutex<Remotes>>, Held) {
         let mut remotes = Remotes::default();
         remotes.list = list;
         remotes.active = remotes.list.first().map(|r| r.id);
@@ -2339,18 +2368,8 @@ mod tests {
             cache_dir: None,
             loopback_pairing: true,
         };
-        let mut net = Net::new(config, Arc::clone(&log), Box::new(keys));
-        let out = net.start(Duration::ZERO, 1_000);
-        let rig = Rig {
-            net,
-            log,
-            stored,
-            a,
-            b,
-            held,
-            quiet: false,
-        };
-        (rig, out)
+        let net = Net::new(config, Arc::clone(&log), Box::new(keys));
+        (net, log, stored, held)
     }
 
     impl Rig {
@@ -3154,7 +3173,7 @@ mod tests {
         }
     }
 
-    const OFFER: [u8; 16] = [7; 16];
+    pub(crate) const OFFER: [u8; 16] = [7; 16];
 
     /// A pairing request sent and read by the daemon at [`A1`].
     fn requested() -> (Rig, PairDaemon, [u8; 32], StaticKeypair) {

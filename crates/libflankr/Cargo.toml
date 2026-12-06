@@ -7,19 +7,37 @@ license = "Apache-2.0"
 
 # docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, decision 3: the
 # versions flankr-companion uses.
+[features]
+# None by default: the machine, Session, Core and the traits build with no
+# runtime (docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, the
+# 2026-12-05 19:11 EST amendment, item 3).
+default = []
+# runtime::Tokio, on tokio's TCP, Unix sockets and timers.
+tokio = ["dep:tokio", "libhardline/tokio"]
+# runtime::AsyncIo, on async-net and async-io, for smol or async-std apps.
+async-io = ["dep:async-io", "dep:async-net", "dep:futures-lite"]
+
 [dependencies]
 # The wire types of flankr.companion and the link (decision 2: re-exported).
-libflankr_proto = { path = "../libflankr_proto", features = ["link"] }
+libflankr_proto = { path = "../libflankr_proto", features = ["link-core"] }
 # The terminal mode's frames and Screen (re-exported).
 libflankr_term = { path = "../libflankr_term" }
 # Binary transfers over the link's kind 2 (re-exported).
 libflankr_blob = { path = "../libflankr_blob" }
 # The transport under the client: the remotes list, the file vault and
-# blob store, the pairing input reader, Backoff and TCP dialing
-# (re-exported); the same rev as every flankr crate.
-libhardline = { git = "https://github.com/tmzt/libhardline", rev = "cf596d5ff850744c4c630a4d4a0b4e8f840b3b5f", default-features = false, features = ["tokio", "files"] }
-# The net thread's runtime (decision 4).
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+# blob store, the pairing input reader, Backoff and the sans-IO link and
+# pairing machines (re-exported); the same rev as every flankr crate.
+libhardline = { git = "https://github.com/tmzt/libhardline", rev = "cf596d5ff850744c4c630a4d4a0b4e8f840b3b5f", default-features = false, features = ["files"] }
+# drive: the app's inputs as a Stream, and the connections' channels,
+# with no runtime of their own (the 19:11 EST amendment, item 3).
+futures-core = "0.3"
+async-channel = "2"
+# The `tokio` feature's Runtime (and the `thread` feature's runtime).
+tokio = { version = "1", features = ["net", "time", "io-util"], optional = true }
+# The `async-io` feature's Runtime.
+async-io = { version = "2", optional = true }
+async-net = { version = "2", optional = true }
+futures-lite = { version = "2", optional = true }
 # Each remote's state.redb: pure Rust, pinned to one exact version.
 redb = "=4.4.0"
 # Reading a pairing QR code's data URL.
@@ -34,6 +52,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+# drive's tests run it on each runtime.
+tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 # scan's tests build the QR code's data URL as flankr pair does.
 qrcodeurl = { path = "../qrcodeurl" }
 # keys' tests, and the 0.8.16 key files copied to a folder of their own.
