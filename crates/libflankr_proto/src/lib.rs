@@ -14,12 +14,13 @@
 //!
 //! The `link` feature adds [`link`], the encrypted transport (Noise over
 //! any Tokio byte stream), the pairing string and the device code (plan 02,
-//! decisions 1–2, as amended at 23:07 EDT).
+//! decisions 1–2, as amended at 23:07 EDT). The `link-core` feature has
+//! the parts of [`link`] that do no I/O, with no tokio.
 
 pub mod common;
 pub mod companion;
 pub mod envelope;
-#[cfg(feature = "link")]
+#[cfg(feature = "link-core")]
 pub mod link;
 
 pub use envelope::{ErrorObject, Id, Incoming, Notification, Request, Response};

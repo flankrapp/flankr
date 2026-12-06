@@ -1617,3 +1617,11 @@ over libhardline (pinned by git rev), fixed to flankr's profile.
   serialise as before. Builds without `link` now depend on libhardline's
   core as well. The crate no longer depends on snow, bs58, blake2 or bip39
   directly.
+
+## libflankr_proto 0.5.18 — 2026-12-05 (the commit tagged `libflankr_proto-v0.5.18`)
+
+- **Added** the feature `link-core`: the link's parts that do no I/O
+  (`FLANKR_PROFILE`, `Kind`, `Message`, keys, the pairing string and
+  device code, the pairing words and the pairing messages), with no
+  tokio. `link` now turns it on and adds the tokio streams and
+  handshakes as before; every path under `link` is unchanged.

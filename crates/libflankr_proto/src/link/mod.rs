@@ -60,28 +60,38 @@
 //! wire is unchanged. The message kinds 0, 1 and 2 are libhardline's
 //! protocol numbers 0, 1 and 2; any other is refused as before.
 
+#[cfg(feature = "link")]
 mod handshake;
 mod identity;
 mod keys;
+mod kinds;
+#[cfg(feature = "link")]
 mod pair_mode;
 mod pairing;
+#[cfg(feature = "link")]
 mod stream;
 mod words;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "link"))]
 mod tests;
 
 use std::sync::LazyLock;
 
 use libhardline::proto::{self as hl, Profile};
 
+#[cfg(feature = "link")]
 pub use handshake::{Accepted, accept, reconnect};
 pub use identity::{REMOTE_ID_LEN, fingerprint, fingerprint_text, remote_id};
 pub use keys::{StaticKey, StaticKeypair, generate_keypair, public_key};
+pub use kinds::{Kind, Message};
+pub use libhardline::proto::{
+    MODE_PAIR, PAIR_MESSAGE_VERSION, PAIR_PATTERN, PairAck, PairMessageError, PairRefusal,
+    PairRequest, PairResult,
+};
+pub use libhardline::{PAIR_TIMEOUT_DEFAULT_SECS, PAIR_TIMEOUT_MAX_SECS};
+#[cfg(feature = "link")]
 pub use pair_mode::{
-    Incoming, MODE_PAIR, PAIR_MESSAGE_VERSION, PAIR_PATTERN, PAIR_TIMEOUT_DEFAULT_SECS,
-    PAIR_TIMEOUT_MAX_SECS, PairAck, PairIncoming, PairMessageError, PairRefusal, PairRequest,
-    PairResponse, PairResult, accept_incoming, accept_pair, generate_offer, recv_pair_result,
+    Incoming, PairIncoming, PairResponse, accept_incoming, accept_pair, recv_pair_result,
     request_pairing, send_pair_result,
 };
 pub use pairing::{
@@ -89,7 +99,8 @@ pub use pairing::{
     PAIRING_PREFIX, PAIRING_URL_SCHEME, PAIRING_VERSION, PAIRING_VERSION_NO_OFFER, PairingPayload,
     PairingStringError,
 };
-pub use stream::{Kind, LinkReader, LinkStream, LinkWriter, Message};
+#[cfg(feature = "link")]
+pub use stream::{LinkReader, LinkStream, LinkWriter};
 pub use words::{
     PAIRING_WORDS_CONTEXT, WORD_COUNT, fingerprint_words, fingerprint_words_text, pairing_words,
     pairing_words_text,
@@ -146,3 +157,9 @@ pub const KIND_BINARY: u8 = 0x2;
 /// The kind nibble that says the kind continues in the next byte.
 /// Reserved: a frame with it is [`LinkError::BadFrame`] today.
 pub const KIND_EXTENDED: u8 = 0xF;
+
+/// A new random offer for a `flankr pair` run, from the operating system's
+/// random source.
+pub fn generate_offer() -> Result<[u8; OFFER_LEN], LinkError> {
+    libhardline::generate_offer()
+}

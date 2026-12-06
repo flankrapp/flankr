@@ -1,6 +1,6 @@
 [package]
 name = "libflankr_proto"
-version = "0.5.17"
+version = "0.5.18"
 edition = "2024"
 description = "Wire types for flankr's protocols: flankr.harness, flankr.companion and flankr link"
 license = "Apache-2.0"
@@ -9,7 +9,13 @@ license = "Apache-2.0"
 # The encrypted link layer (docs/design/20261022_02_LINK_AND_COMPANION_PLAN.md),
 # since 0.5.17 wrappers over libhardline's tokio adapter, fixed to flankr's
 # profile (docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md, step 7).
-link = ["libhardline/tokio", "dep:tokio"]
+link = ["link-core", "libhardline/tokio", "dep:tokio"]
+# The link's parts that do no I/O: the profile, the kinds and their
+# messages, keys, the pairing string and device code, the pairing words
+# and the pairing messages, with no tokio (libflankr's sans-IO `Net`;
+# docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md, the 19:11 EST
+# amendment, item 3). Added in 0.5.18.
+link-core = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

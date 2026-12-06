@@ -51,17 +51,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::handshake::Accepted;
 use super::{FLANKR_PROFILE, KEY_LEN, LinkError, LinkStream, StaticKey};
 
-pub use libhardline::proto::{
-    MODE_PAIR, PAIR_MESSAGE_VERSION, PAIR_PATTERN, PairAck, PairMessageError, PairRefusal,
-    PairRequest, PairResult,
-};
-pub use libhardline::{PAIR_TIMEOUT_DEFAULT_SECS, PAIR_TIMEOUT_MAX_SECS};
-
-/// A new random offer for a `flankr pair` run, from the operating system's
-/// random source.
-pub fn generate_offer() -> Result<[u8; super::OFFER_LEN], LinkError> {
-    libhardline::generate_offer()
-}
+use super::{PairAck, PairMessageError, PairRequest, PairResult};
 
 /// What the phone has after [`request_pairing`]: the daemon's ack, and the
 /// session on which an accepted request's [`PairResult`] will come.
@@ -127,7 +117,7 @@ pub async fn send_pair_result<S: AsyncRead + AsyncWrite + Unpin>(
 pub struct PairIncoming<S> {
     inner: hlt::PairIncoming<S>,
     /// The request, or why it could not be read: answer that with
-    /// [`PairRefusal::Malformed`].
+    /// [`PairRefusal::Malformed`](super::PairRefusal::Malformed).
     pub request: Result<PairRequest, PairMessageError>,
 }
 
@@ -158,7 +148,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PairIncoming<S> {
 }
 
 /// Daemon: accepts one pairing request. Reads the mode byte, which must be
-/// [`MODE_PAIR`] (any other is [`LinkError::UnknownMode`]), then the NK
+/// [`MODE_PAIR`](super::MODE_PAIR) (any other is [`LinkError::UnknownMode`]), then the NK
 /// first message with the request.
 pub async fn accept_pair<S, K>(io: S, local: &K) -> Result<PairIncoming<S>, LinkError>
 where
@@ -180,7 +170,7 @@ pub enum Incoming<S> {
 
 /// Daemon: accepts one connection of either kind, by its mode byte:
 /// [`MODE_RECONNECT`](super::MODE_RECONNECT) as [`accept`](super::accept)
-/// (with `authorize`), [`MODE_PAIR`] as [`accept_pair`]. Any other byte is
+/// (with `authorize`), [`MODE_PAIR`](super::MODE_PAIR) as [`accept_pair`]. Any other byte is
 /// [`LinkError::UnknownMode`]. A daemon not in pair mode drops a
 /// [`Incoming::Pair`] unanswered.
 pub async fn accept_incoming<S, K, A>(
