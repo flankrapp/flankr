@@ -5791,3 +5791,37 @@ commit that first released it on another branch. The tag
 5.1), so 27c8207 carries no tag of its own; the owner chose to leave it so.
 Both commits hold the same change: the version, the two lock files and
 the `VERSIONS.md` entry.
+
+## 2026-12-06 16:10 EST — flankr pair's terminal QR inside the calibration border
+
+Follows the addendum "The terminal QR without line-spacing gaps"
+(2026-12-05 20:54 EST); the terminal QR and camera blob normalization plan
+stays Implemented and unchanged. The reason is libtextcode's QR reader
+extraction plan (its `docs/design/20261205_01_QR_READER_EXTRACTION_PLAN.md`):
+its amendment "the border with mixed rulers is drawn" (2026-12-06 16:05
+EST) decides that programs drawing a terminal code for a camera draw the
+calibration border of its decision 6, with the side rulers of its
+2026-12-06 12:56 EST amendment, and names libtextcode's
+`examples/terminal.rs --border` as the reference drawing.
+
+1. **qrcodeurl 0.1.3** adds `Qr::terminal_bordered`: a 2-module quiet
+   zone inside the border; a ruler column down each side alternating `█`
+   and `▀` by text row, `█` first, black on white; a tick row above and
+   below alternating black and white cells from black at the first column
+   inside the rulers; and an empty line above and below.
+   `Qr::terminal_black_on_white` is unchanged. Tests in
+   `crates/qrcodeurl/tests/roundtrip.rs`: the text with a newline after
+   it is byte for byte the reference drawing's output for three payloads
+   at level M (fixtures in `crates/qrcodeurl/tests/fixtures/`, made by
+   the example, and one unbordered drawing to check the shared code); the
+   rulers, ticks and blank lines have the right counts; and rqrr reads the
+   bordered code on light and dark themes at 2, 4 and 8 pixels per module
+   with no line spacing, half a module and a whole one.
+2. **flankr 0.12.5**: `flankr pair` prints `terminal_bordered()`. The
+   code and its border are `modules + 6` columns wide (the code alone was
+   `modules + 8`) and `ceil((modules + 4) / 2) + 2` lines tall, plus the
+   two empty lines. `flankr pair` has no terminal size check, before or
+   after this change, so none needed the border counted.
+3. **When the phone reads it.** The app's reader reads the border only
+   once libmobile moves onto libtextcode. Until then the app's reading is
+   unchanged: it reads neither drawing.
