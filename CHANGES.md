@@ -5781,3 +5781,13 @@ QR and camera blob normalization plan stays Implemented and unchanged.
    a module and a whole one. The 0.12.3 rendering reads with no gap and is
    not found with a gap of 1, 2 or 4 pixels at 4 per module.
 4. **Versions.** qrcodeurl 0.1.2 and the daemon 0.12.4, both fixes.
+
+## 2026-12-06 12:22 EST — flankr-companion 0.8.17 on this branch without its tag
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 10.
+flankr-companion 0.8.17 is commit 27c8207 on this branch, applied from the
+commit that first released it on another branch. The tag
+`flankr-companion-v0.8.17` names that first commit and is not moved (Rule
+5.1), so 27c8207 carries no tag of its own; the owner chose to leave it so.
+Both commits hold the same change: the version, the two lock files and
+the `VERSIONS.md` entry.
