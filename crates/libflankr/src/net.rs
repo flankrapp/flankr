@@ -55,11 +55,14 @@
 
 mod pair;
 
+/// The backoff between connection attempts.
+pub use libhardline::Backoff;
 pub use pair::{CHECK_TIMEOUT, PAIRING_RETRY, PAIRING_WINDOW, RESULT_GRACE, REVOKE_TIMEOUT};
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use libflankr_proto::Incoming;
@@ -597,8 +600,9 @@ pub struct Net<S: Session> {
     next_tick: Duration,
     /// What is to be given to the driver.
     out: Vec<NetOut<S>>,
-    /// The bytes over the connections so far.
-    bytes: u64,
+    /// The bytes over the connections so far, shared with whatever reads
+    /// them from another thread ([`Client`](crate::client::Client)).
+    bytes: Arc<AtomicU64>,
     /// Pairing, the address checks and the revoke probes.
     attempts: pair::Attempts,
 }
@@ -625,7 +629,7 @@ impl<S: Session> Net<S> {
             unix: 0,
             next_tick: Duration::ZERO,
             out: Vec::new(),
-            bytes: 0,
+            bytes: Arc::new(AtomicU64::new(0)),
             attempts: pair::Attempts::default(),
         }
     }
@@ -635,7 +639,18 @@ impl<S: Session> Net<S> {
     /// plaintext (CHANGES.md, 2026-10-24 12:59 EDT, item 3, "n MB this
     /// session").
     pub fn link_bytes(&self) -> u64 {
-        self.bytes
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// The count [`link_bytes`](Self::link_bytes) reads, for another
+    /// thread to read.
+    #[cfg_attr(not(feature = "thread"), allow(dead_code))]
+    pub(crate) fn byte_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.bytes)
+    }
+
+    fn count(&self, bytes: u64) {
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// The terminals the app reads (plan 20261027_07, step 4): held by the
@@ -1706,7 +1721,7 @@ impl<S: Session> Net<S> {
                             self.offline(key);
                             return;
                         }
-                        self.bytes += line.len() as u64;
+                        self.count(line.len() as u64);
                         self.on_message(key, Message::Json(line));
                         // The message may have closed it.
                         if !self.slot_mut(key).is_some_and(|s| s.busy()) {
@@ -1740,7 +1755,7 @@ impl<S: Session> Net<S> {
         if ours != transfer {
             log::debug!("written: {transfer:?}, but {ours:?} was being written");
         }
-        self.bytes += counted;
+        self.bytes.fetch_add(counted, Ordering::Relaxed);
         if let Some(transfer) = ours {
             let outputs = slot.state.binary_written(transfer);
             self.pending.push_back((key, outputs));
@@ -1832,7 +1847,7 @@ impl<S: Session> Net<S> {
                 }
                 LinkOutput::Event(LinkEvent::Ready { .. }) => self.opened(key),
                 LinkOutput::Event(LinkEvent::Message { protocol, bytes }) => {
-                    self.bytes += bytes.len() as u64;
+                    self.count(bytes.len() as u64);
                     let message = match u8::try_from(protocol) {
                         Ok(KIND_JSON) => Message::Json(bytes),
                         Ok(KIND_TERMINAL) => Message::Terminal(bytes),

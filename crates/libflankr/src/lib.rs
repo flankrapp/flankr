@@ -29,6 +29,8 @@
 //! - [`net`]: the connections to every remote, sans-IO, [`net::Net`].
 //! - [`mod@drive`]: [`Net`](net::Net) run over a [`Runtime`], [`drive()`].
 //! - [`runtime`]: the runtimes, behind the features `tokio` and `async-io`.
+//! - `client`: `Client`, the connections on a thread of their own, behind
+//!   the feature `thread`.
 //!
 //! No feature is on by default: with none, the crate does no I/O of its
 //! own and needs no async runtime.
@@ -39,6 +41,8 @@ pub use libflankr_term;
 pub use libhardline;
 
 pub mod blob;
+#[cfg(feature = "thread")]
+pub mod client;
 pub mod core;
 pub mod drive;
 pub mod keys;
@@ -49,5 +53,7 @@ pub mod runtime;
 pub mod scan;
 pub mod terminal;
 
+#[cfg(feature = "thread")]
+pub use client::{Client, ClientConfig};
 pub use drive::{ReadHalf, Runtime, Stream, WriteHalf, drive};
 pub use output::Output;

@@ -89,6 +89,12 @@ enum Ask {
 /// The size of each read.
 const READ_SIZE: usize = 64 * 1024;
 
+/// How many things the connections did are given in a row while an input
+/// waits: what the daemons said goes first, so an input acts on the
+/// state as it stands, but a busy connection does not hold the app's
+/// inputs back for long.
+const HEARD_BURST: u32 = 64;
+
 /// Runs `net` on `runtime` until `inputs` ends: starts it, gives it each
 /// input from the app as [`NetIn::Input`], what its connections do, and
 /// the time, carries out the [`NetOut`]s it gives, and hands each event
@@ -112,6 +118,10 @@ where
     let mut conns: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
     let mut generation = 0u64;
     let mut wake = Duration::ZERO;
+    // Things the connections did given since the last input.
+    let mut burst = 0u32;
+    // Whether the runtime had its turn since the last thing given.
+    let mut yielded = false;
     let mut outs = net.start(runtime.now(), unix_now());
     loop {
         for out in outs.drain(..) {
@@ -158,13 +168,37 @@ where
         let woke = {
             let mut sleep = pin!(runtime.sleep_until(wake));
             poll_fn(|cx| {
+                // The connections first, so what has come is heard before
+                // the next input.
+                conns.retain_mut(|c| c.as_mut().poll(cx).is_pending());
+                if burst < HEARD_BURST
+                    && let Poll::Ready(Some((remote, generation, heard))) =
+                        heard_rx.as_mut().poll_next(cx)
+                {
+                    burst += 1;
+                    yielded = false;
+                    return Poll::Ready(Woke::Heard(remote, generation, heard));
+                }
+                // The runtime's turn before an input: a runtime that learns
+                // of what came on a socket only when it gets the thread
+                // (tokio's) is given it, so data already come is read
+                // first.
+                if !yielded {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 if let Poll::Ready(input) = inputs.as_mut().poll_next(cx) {
+                    burst = 0;
+                    yielded = false;
                     return Poll::Ready(Woke::Input(input));
                 }
-                conns.retain_mut(|c| c.as_mut().poll(cx).is_pending());
+                burst = 0;
                 if let Poll::Ready(Some((remote, generation, heard))) =
                     heard_rx.as_mut().poll_next(cx)
                 {
+                    burst += 1;
+                    yielded = false;
                     return Poll::Ready(Woke::Heard(remote, generation, heard));
                 }
                 if sleep.as_mut().poll(cx).is_ready() {

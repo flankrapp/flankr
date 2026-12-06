@@ -16,6 +16,9 @@ default = []
 tokio = ["dep:tokio", "libhardline/tokio"]
 # runtime::AsyncIo, on async-net and async-io, for smol or async-std apps.
 async-io = ["dep:async-io", "dep:async-net", "dep:futures-lite"]
+# client::Client, a thread running a current-thread tokio runtime, with
+# ClientConfig and the device-name and socket-path defaults.
+thread = ["tokio", "tokio/rt"]
 
 [dependencies]
 # The wire types of flankr.companion and the link (decision 2: re-exported).
