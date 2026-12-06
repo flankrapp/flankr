@@ -5568,3 +5568,39 @@ Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 5
    11's `Core::blobs()` hands it out. flankr-companion maps its outputs
    through a crate-private wrapper with the old methods, so `client.rs`
    does not change until step 6.
+
+## 2026-12-05 19:05 EST — libflankr, step 6: Core's interface as built
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 6
+(decisions 10 and 11), in four rounds: hello and capabilities, pings,
+plugins, terminals and blobs. `Core` differs from decision 11's sketch
+where the real code needed it, recorded under Rule 1.7. The requests,
+events and their order are unchanged, and `client.rs`'s test module is
+byte-identical through all four rounds.
+
+1. **Outputs, not bare requests.** `Routed::Handled`, `disconnected()`
+   and `tick(now, background)` give `Vec<Output<CoreEvent>>`, because
+   hello, capabilities and terminal replies interleave requests and
+   events, a ping timeout closes the connection (`Output::Close`, so
+   `CoreEvent::PingLost` is not used), and a disconnect cancels the plugin
+   calls still waiting. `connected(now)` returns nothing.
+2. **More events:** `HelloRefused`, `HelloUnreadable` (a failed hello
+   closes the connection with the companion's texts), `Error` (a refused
+   plugin toggle), `Ready` (after hello's own outputs, so the client's
+   hello requests follow as before), and `Terminal(TerminalEvent)`, whose
+   variants are `Error` and `PasteArmed`: a paste waiting for its arm is
+   handed back so the client re-reads its view's pane, as before.
+3. **More methods:** `probe_hello_request` (the pairing probe's hello),
+   `forget` (the choice timeout), `server`, `heard` (terminal frames and
+   kind-2 messages), `ping_now` (refresh and resume), `blobs` and
+   `blobs_mut`, the `terminal_*` calls, `terminal_frame`, `binary`,
+   `binary_written`, `take_binary` and `trade_terminals`.
+4. **Plugins.** `plugin_call` takes the wire `PluginCall` (it needs the
+   device's `id`) and refuses with the `PluginResult` events;
+   `plugin_set_enabled` gives `None` while offline. Hello and capabilities
+   keep the list in `Core` without a `CoreEvent::Plugins`, which comes
+   only after a toggle, so `Event::Plugins` keeps its place.
+5. **`Core` keeps its own link state and clock,** which move at the same
+   points as `State`'s.
+6. **The terminal book's items are `pub(crate)` again in step 6,** not
+   step 7: nothing outside libflankr uses them any more.
