@@ -32,8 +32,39 @@
 //! - `client`: `Client`, the connections on a thread of their own, behind
 //!   the feature `thread`.
 //!
-//! No feature is on by default: with none, the crate does no I/O of its
-//! own and needs no async runtime.
+//! # Features
+//!
+//! None is on by default: with none, the crate does no I/O of its own and
+//! needs no async runtime.
+//!
+//! - `tokio`: `runtime::Tokio`, a [`Runtime`] on tokio's TCP, Unix
+//!   sockets and timers.
+//! - `async-io`: `runtime::AsyncIo`, on `async-net` and `async-io`, for
+//!   smol or async-std apps.
+//! - `thread`: `Client`, [`Net`](net::Net) through [`drive()`] on a
+//!   current-thread tokio runtime on a thread of its own, with
+//!   `ClientConfig` and the device-name and socket-path defaults. It turns
+//!   on `tokio`.
+//!
+//! # Writing a client
+//!
+//! A client implements [`net::Session`] for one connection's state, on
+//! [`core::Core`], which says `hello`, keeps the link alive and routes the
+//! daemon's answers back to the requests the session made. [`net::Net`]
+//! keeps a session per paired remote (or the daemon's local socket while
+//! none is paired), with the pairing, the reconnects and the remotes list.
+//! An app runs it through [`drive()`] on a [`Runtime`], through `Client`
+//! on a thread, or feeds its [`NetIn`](net::NetIn)s itself from an event
+//! loop of its own.
+//!
+//! `examples/agents.rs` is such a client, on the `tokio` runtime: it lists
+//! a daemon's agents with their status and its plugins, and calls a plugin
+//! method.
+//!
+//! ```text
+//! cargo run -p libflankr --features tokio --example agents -- \
+//!     [--keys <dir>] [--socket <path>] [--watch] [--plugin <ns> <method> <params JSON>]
+//! ```
 
 pub use libflankr_blob;
 pub use libflankr_proto;

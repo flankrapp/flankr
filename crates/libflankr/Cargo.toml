@@ -54,6 +54,12 @@ log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# A small client of libflankr's own, on tokio through drive (decision 14).
+[[example]]
+name = "agents"
+required-features = ["tokio"]
+test = true
+
 [dev-dependencies]
 # drive's tests run it on each runtime.
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
