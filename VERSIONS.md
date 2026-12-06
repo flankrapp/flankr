@@ -1698,3 +1698,29 @@ published. Its tags carry the crate's name.
   through every row of the code. Lines still start with SGR `30;107` and
   end with SGR `0`; the glyphs within them are no longer those of
   `Qr::terminal`.
+
+## flankr-companion 0.8.17 — 2026-12-05 (the commit tagged `flankr-companion-v0.8.17`)
+
+Plan 20261205_01 (the libflankr extraction), step 10. A patch under the
+0.8.x hold: every public path, field, variant and signature is as in
+0.8.16; the client layer that is not about voice now lives in libflankr
+0.1.0, a new dependency, and is re-exported here at its old paths.
+
+- **Changed (not breaking):** `keys`, `scan`, `terminal`'s `Terminals`,
+  `TerminalStatus` and `key_batches`, `remote_state`'s `LastSession`,
+  `StateMeta` and file constants, `blob`'s items, `Backoff`, the pairing
+  and check timeouts (`PAIRING_RETRY`, `PAIRING_WINDOW`,
+  `REVOKE_TIMEOUT`, `CHECK_TIMEOUT`, `RESULT_GRACE`), the ping constants,
+  `DeviceCodeFallback`, `default_device_name`, `device_name_from` and
+  `default_socket_path` are libflankr's (or libhardline's), re-exported
+  with the same names, fields and values.
+- **Changed:** `client::Output` is now a type alias of
+  `libflankr::Output<Event>`, with the same variants, fields and derives;
+  building, matching and `Output::Variant` paths work as before, but its
+  variants can no longer be imported with `use` through the alias. The
+  owner accepted this as a patch under the hold.
+- **Added:** `impl From<libflankr::net::NetEvent> for Event`, each to the
+  variant of the same name.
+- **Added:** `impl libflankr::net::Session for client::State`.
+- `Companion` runs on libflankr's `Client<State>`, on its `net` thread as
+  before; the direct dependencies on libhardline and tokio are gone.

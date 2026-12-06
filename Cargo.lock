@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "flankr-companion"
-version = "0.8.16"
+version = "0.8.17"
 dependencies = [
  "base64 0.22.1",
  "flankr-speech",
