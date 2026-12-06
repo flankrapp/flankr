@@ -425,3 +425,10 @@ These changes came before the program had version numbers.
   so the phone can scan it on a dark-themed terminal too. This corrects
   0.12.1, whose code came out light on dark, and could not be scanned, on a
   terminal with a dark background.
+
+## 0.12.4 — 2026-12-05
+
+**Fixed**
+- The QR code `flankr pair` prints no longer has a light line through every
+  row on terminals that add line spacing, such as Terminal.app, which kept
+  the phone from finding it. This corrects 0.12.3.
