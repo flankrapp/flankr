@@ -5665,3 +5665,46 @@ Rule 1.7:
 The step's **Done when** is covered by 24 tests in `net`, driven by
 scripted `NetIn`s with an in-memory key store and libhardline's server
 side of the handshake, with no runtime.
+
+## 2026-12-05 20:05 EST — libflankr, step 8: the drivers and the companion on them, as built
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, step 8 as
+amended at 2026-12-05 19:11 EST, in two rounds (the traits, `drive` and
+the tokio and async-io runtimes; `thread`'s `Client` and the companion
+on it). Small departures, under Rule 1.7:
+
+1. **libflankr_proto 0.5.18 adds the feature `link-core`,** the link's
+   parts that do no I/O, so that libflankr with no features has no tokio
+   in its tree. Additive; `link` and its paths are unchanged.
+2. **`drive` takes the app's inputs and events:**
+   `drive(net, &runtime, inputs, events) -> Net<S>`, where the
+   amendment wrote `drive(net, runtime)`. It starts the machine itself,
+   ends when `inputs` ends, closing every connection, and gives the
+   machine back.
+3. **Streams are split.** `Stream` has `split` into a `ReadHalf` and a
+   `WriteHalf`, so a connection reads while it writes, as the companion's
+   did: a file going out on a slow uplink does not hold back what comes
+   in. Tokio uses owned halves; async-io a clone of the stream for each.
+4. **`drive` hears its connections first.** Before taking the next input
+   it gives what its connections reported, at most 64 in a row while an
+   input waits, and yields once to the runtime so data already on a
+   socket is read. Without it, an input could overtake a reply already
+   received, which `tests/link.rs` caught.
+5. **No `Send` promise.** With native `async fn` in the traits, `drive`'s
+   future is not promised `Send`; it runs under `block_on`, a
+   current-thread runtime or a local task set, as `thread` does.
+6. **`AsyncIo` sets no TCP keepalive,** which async-net cannot set;
+   `Tokio` keeps libhardline's.
+7. **`ClientConfig` is a type alias of `NetConfig`,** with `NetConfig::new`
+   under `thread`, since decision 12 gives them the same fields.
+8. **`Client::spawn` takes the session's `Config`** as well, which is how
+   the companion's dictation silence reaches `State`.
+9. **flankr-companion drops its direct libhardline and tokio
+   dependencies;** nothing in it uses them now.
+
+The step's **Done when**: the companion's `tests/connection.rs`,
+`tests/link.rs` and `tests/terminal.rs` pass unchanged against
+`Companion` on `thread`; libflankr's tests pair and reconnect through
+`drive` on tokio and on async-io, and deliver a message while a write
+is held; the app checks. Running `examples/text.rs` against a live
+daemon is still to be done.
