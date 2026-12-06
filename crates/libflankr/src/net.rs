@@ -21,12 +21,33 @@
 //! is given to its session after the clock, and every [`TICK`] each
 //! session is told the time.
 //!
-//! Built in rounds (step 7). This one has the sessions, routing, the
-//! remotes and their links' bookkeeping. The connections themselves (the
-//! link and the local socket, its writes, backoff), pairing and the
-//! revoke probe come in the next two: until then no link is open, what a
-//! session sends is dropped, and a remote that is not in use is removed
-//! here only.
+//! **The connections.** A link to a remote is flankr link: [`NetOut::Dial`]
+//! to each of its addresses in turn, and libhardline's sans-IO
+//! [`Connection`] does the `IK` handshake with this phone's key for it,
+//! carrying the session's `hello`. Each dial has [`CONNECT_TIMEOUT`] and
+//! each handshake [`HANDSHAKE_TIMEOUT`], kept with [`NetOut::WakeAt`];
+//! one that runs out moves to the next address. The local socket carries
+//! JSON-RPC lines, `hello` first, at most [`MAX_LINE`] bytes each. A link
+//! that fails or closes is dialed again after its backoff (from
+//! [`NetConfig::backoff_initial`], doubling up to
+//! [`NetConfig::backoff_max`]), from the start once it had said hello; a session's
+//! [`Output::Close`] (a ping gone unanswered) closes it, and
+//! [`Output::Reconnect`] dials at once.
+//!
+//! Each open connection's writes go one at a time, from two queues
+//! (decision 4.5): control (JSON-RPC and every kind-2
+//! message but CHUNK) and bulk (CHUNKs). The next [`NetOut::Write`] is given
+//! only once the last one's [`NetIn::Written`] came, from control while it
+//! has any and else one CHUNK, so a JSON-RPC message waits at most one
+//! CHUNK; each CHUNK written is reported to the session
+//! ([`Session::binary_written`]).
+//!
+//! The bytes over the connections, both ways, are counted
+//! ([`Net::link_bytes`]): a socket line with its newline, a link message's
+//! plaintext without the Noise framing; `hello` in the handshake is not.
+//!
+//! Built in rounds (step 7). Pairing and the revoke probe come in the
+//! next: until then a remote that is not in use is removed here only.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -35,6 +56,8 @@ use std::time::Duration;
 
 use libflankr_proto::Incoming;
 use libflankr_proto::common::AgentInfo;
+use libflankr_proto::link::{FLANKR_PROFILE, KIND_BINARY, KIND_JSON, KIND_TERMINAL, Message};
+use libhardline::{CloseReason, Connection, Event as LinkEvent, Output as LinkOutput, StaticKey};
 
 use crate::Output;
 use crate::keys::{KeyStore, RemoteId, RemoteInfo, Remotes};
@@ -43,6 +66,16 @@ use crate::terminal::Terminals;
 
 /// How often each session is told the time.
 pub const TICK: Duration = Duration::from_millis(250);
+
+/// The longest line read from the daemon's socket (the daemon's own limit).
+/// The link has the same limit on its messages.
+pub const MAX_LINE: usize = 1 << 20;
+
+/// How long a [`NetOut::Dial`] of one address may take.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a link handshake may take (as the daemon's, CHANGES.md 18:24).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One link's client: what [`Net`] drives for each daemon it keeps a
 /// connection to. `Net` owns the connections, the remotes and pairing; the
@@ -333,9 +366,9 @@ pub enum Dial {
 pub enum NetIn<S: Session> {
     /// An input from the app.
     Input(S::Input),
-    /// A [`NetOut::Dial`] connected.
+    /// The last [`NetOut::Dial`] for `remote` connected.
     Dialed { remote: RemoteKey },
-    /// A [`NetOut::Dial`] reached nothing.
+    /// The last [`NetOut::Dial`] for `remote` reached nothing.
     DialFailed { remote: RemoteKey, error: String },
     /// Bytes read from the connection.
     Bytes { remote: RemoteKey, bytes: Vec<u8> },
@@ -352,13 +385,17 @@ pub enum NetIn<S: Session> {
     Tick { now: Duration, unix: u64 },
 }
 
-/// What [`Net`] asks of the driver, in order.
+/// What [`Net`] asks of the driver, in order. A remote has at most one
+/// connection: a [`Dial`](NetOut::Dial) or [`Close`](NetOut::Close) ends
+/// the one it had, and nothing more is given of that one.
 pub enum NetOut<S: Session> {
-    /// Connect `remote` to `to`, then give [`NetIn::Dialed`] or
-    /// [`NetIn::DialFailed`].
+    /// Connect `remote` to `to` (in place of any connection it has), then
+    /// give [`NetIn::Dialed`] or [`NetIn::DialFailed`], and then what it
+    /// reads ([`NetIn::Bytes`]) and its end ([`NetIn::Closed`]).
     Dial { remote: RemoteKey, to: Dial },
     /// Write `bytes` on `remote`'s connection, then give
-    /// [`NetIn::Written`] with `transfer`.
+    /// [`NetIn::Written`] with `transfer`; a write that fails is the
+    /// connection's end ([`NetIn::Closed`]).
     Write {
         remote: RemoteKey,
         bytes: Vec<u8>,
@@ -434,20 +471,82 @@ struct LinkSlot<S: Session> {
     collapsed: Vec<String>,
     backoff: libhardline::Backoff,
     conn: LinkConn,
+    /// The writes given on the connection and not yet written, in order:
+    /// the bytes each counts and its transfer, or `None` for the link's
+    /// own (its handshake).
+    writes: VecDeque<Option<(u64, Option<u32>)>>,
 }
 
 /// Where a link's connection stands.
 enum LinkConn {
     /// Not connected: the next attempt is at this time.
-    // Read once links dial (the next round of the plan's step 7).
-    #[allow(dead_code)]
     Waiting(Duration),
+    /// The local socket is being dialed: `hello` is sent once it is open.
+    Dialing { hello: Vec<u8> },
+    /// The link is being dialed and its handshake made, to `address`, by
+    /// `deadline`.
+    Linking {
+        conn: Box<Connection>,
+        address: String,
+        deadline: Duration,
+    },
+    /// Connected.
+    Open(Box<Open>),
+}
+
+/// An open connection: the link or the local socket, and its writes.
+struct Open {
+    wire: Wire,
+    /// JSON-RPC and kind-2 messages but CHUNKs, first.
+    control: VecDeque<Control>,
+    /// CHUNKs, with their transfers.
+    bulk: VecDeque<(Vec<u8>, u32)>,
+}
+
+enum Wire {
+    /// The local socket, and what was read of a line.
+    Socket { line: Vec<u8> },
+    /// The link.
+    Link(Box<Connection>),
+}
+
+/// A message on the control queue.
+enum Control {
+    Json(Vec<u8>),
+    Binary(Vec<u8>),
+}
+
+impl Open {
+    fn new(wire: Wire) -> Open {
+        Open {
+            wire,
+            control: VecDeque::new(),
+            bulk: VecDeque::new(),
+        }
+    }
 }
 
 impl<S: Session> LinkSlot<S> {
     /// An attempt or a connection is under way.
     fn busy(&self) -> bool {
         !matches!(self.conn, LinkConn::Waiting(_))
+    }
+}
+
+impl LinkKey {
+    fn remote(self) -> RemoteKey {
+        match self {
+            LinkKey::Local => RemoteKey::Local,
+            LinkKey::Remote(id) => RemoteKey::Remote(id),
+        }
+    }
+
+    fn of(remote: RemoteKey) -> Option<LinkKey> {
+        match remote {
+            RemoteKey::Local => Some(LinkKey::Local),
+            RemoteKey::Remote(id) => Some(LinkKey::Remote(id)),
+            RemoteKey::Attempt(_) => None,
+        }
     }
 }
 
@@ -490,6 +589,8 @@ pub struct Net<S: Session> {
     next_tick: Duration,
     /// What is to be given to the driver.
     out: Vec<NetOut<S>>,
+    /// The bytes over the connections so far.
+    bytes: u64,
 }
 
 impl<S: Session> Net<S> {
@@ -514,7 +615,16 @@ impl<S: Session> Net<S> {
             unix: 0,
             next_tick: Duration::ZERO,
             out: Vec::new(),
+            bytes: 0,
         }
+    }
+
+    /// The bytes sent to and received from the daemons so far, over every
+    /// connection: each socket line with its newline, each link message's
+    /// plaintext (CHANGES.md, 2026-10-24 12:59 EDT, item 3, "n MB this
+    /// session").
+    pub fn link_bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The terminals the app reads (plan 20261027_07, step 4): held by the
@@ -539,19 +649,37 @@ impl<S: Session> Net<S> {
             NetIn::Tick { now, unix } => {
                 self.now = self.now.max(now);
                 self.unix = unix;
+                self.timeouts();
                 // As an interval that is delayed when it falls behind.
                 if self.now >= self.next_tick {
                     self.next_tick = self.now + TICK;
                     self.tick_all();
                 }
             }
-            // The connections are the next round's (the plan's step 7).
-            NetIn::Dialed { remote }
-            | NetIn::DialFailed { remote, .. }
-            | NetIn::Bytes { remote, .. }
-            | NetIn::Written { remote, .. }
-            | NetIn::Closed { remote } => {
-                log::debug!("net: nothing is connected yet ({remote:?})");
+            NetIn::Dialed { remote } => {
+                if let Some(key) = LinkKey::of(remote) {
+                    self.dialed(key, Ok(()));
+                }
+            }
+            NetIn::DialFailed { remote, error } => {
+                if let Some(key) = LinkKey::of(remote) {
+                    self.dialed(key, Err(error));
+                }
+            }
+            NetIn::Bytes { remote, bytes } => {
+                if let Some(key) = LinkKey::of(remote) {
+                    self.read(key, &bytes);
+                }
+            }
+            NetIn::Written { remote, transfer } => {
+                if let Some(key) = LinkKey::of(remote) {
+                    self.written(key, transfer);
+                }
+            }
+            NetIn::Closed { remote } => {
+                if let Some(key) = LinkKey::of(remote) {
+                    self.closed(key);
+                }
             }
         }
         self.finish()
@@ -568,7 +696,21 @@ impl<S: Session> Net<S> {
             self.flush();
             self.show_remotes();
         }
-        self.out.push(NetOut::WakeAt(self.next_tick));
+        // The links whose attempt is due, as the old loop's wake did.
+        if self.start_due() {
+            self.flush();
+            self.show_remotes();
+        }
+        let wake = self
+            .links
+            .iter()
+            .filter_map(|l| match &l.conn {
+                LinkConn::Waiting(at) => Some(*at),
+                LinkConn::Linking { deadline, .. } => Some(*deadline),
+                _ => None,
+            })
+            .fold(self.next_tick, Duration::min);
+        self.out.push(NetOut::WakeAt(wake));
         std::mem::take(&mut self.out)
     }
 
@@ -736,6 +878,7 @@ impl<S: Session> Net<S> {
                     self.config.backoff_max,
                 ),
                 conn: LinkConn::Waiting(self.now),
+                writes: VecDeque::new(),
             });
         }
     }
@@ -743,7 +886,16 @@ impl<S: Session> Net<S> {
     /// Closes the links no longer wanted, and their states.
     fn drop_links(&mut self) {
         let wanted = self.wanted();
-        self.links.retain(|l| wanted.contains(&l.key));
+        let out = &mut self.out;
+        self.links.retain(|l| {
+            let keep = wanted.contains(&l.key);
+            if !keep && l.busy() {
+                out.push(NetOut::Close {
+                    remote: l.key.remote(),
+                });
+            }
+            keep
+        });
     }
 
     /// Keeps what `key`'s state has to keep of its agent view in its
@@ -1186,9 +1338,17 @@ impl<S: Session> Net<S> {
 
     /// Carries out the outputs waiting, in order, until none are left.
     fn flush(&mut self) {
-        while let Some((key, outputs)) = self.pending.pop_front() {
-            self.carry_out(key, outputs);
-            self.send_binary(key);
+        loop {
+            while let Some((key, outputs)) = self.pending.pop_front() {
+                self.carry_out(key, outputs);
+                self.send_binary(key);
+            }
+            for key in self.keys_of_links() {
+                self.write_next(key);
+            }
+            if self.pending.is_empty() {
+                return;
+            }
         }
     }
 
@@ -1203,11 +1363,19 @@ impl<S: Session> Net<S> {
         if messages.is_empty() {
             return;
         }
-        // Writing is round 2's (the plan's step 7): no link is open yet.
-        log::debug!(
-            "not connected: {} binary message(s) dropped",
-            messages.len()
-        );
+        let LinkConn::Open(open) = &mut slot.conn else {
+            log::debug!(
+                "not connected: {} binary message(s) dropped",
+                messages.len()
+            );
+            return;
+        };
+        for (message, chunk_of) in messages {
+            match chunk_of {
+                Some(transfer) => open.bulk.push_back((message, transfer)),
+                None => open.control.push_back(Control::Binary(message)),
+            }
+        }
     }
 
     /// Carries out `key`'s state's outputs: its events to the app, its
@@ -1233,9 +1401,11 @@ impl<S: Session> Net<S> {
                         continue;
                     }
                 },
-                // Closing is round 2's: no link is open yet.
                 Output::Close(reason) => {
-                    log::debug!("not connected: nothing to close ({reason})");
+                    if self.slot_mut(key).is_some_and(|s| s.busy()) {
+                        log::warn!("closing the connection: {reason}");
+                        self.offline(key);
+                    }
                     continue;
                 }
                 // The remote is removed: its link with it.
@@ -1248,13 +1418,547 @@ impl<S: Session> Net<S> {
                     continue;
                 }
             };
-            // Writing is round 2's (the plan's step 7): no link is open
-            // yet.
-            log::debug!(
-                "not connected: a message to the daemon dropped ({} bytes)",
-                message.len()
-            );
+            let Some(slot) = self.slot_mut(key) else {
+                continue;
+            };
+            let LinkConn::Open(open) = &mut slot.conn else {
+                log::debug!("not connected: a message to the daemon dropped");
+                continue;
+            };
+            open.control.push_back(Control::Json(message));
         }
+    }
+
+    /// Keeps `key`'s agent list in its `state.redb` when the daemon gave a
+    /// new one.
+    fn keep_list(&mut self, key: LinkKey) {
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        let Some(list) = slot.state.take_new_list() else {
+            return;
+        };
+        if let Some(r) = &slot.remote_state
+            && let Err(e) = r.set_agents(&list)
+        {
+            log::warn!("state: keeping the agent list: {e}");
+        }
+    }
+
+    /// Stores a `session_id` that `hello` changed in `key`'s record.
+    fn persist_session(&mut self, key: LinkKey) {
+        let LinkKey::Remote(id) = key else {
+            return;
+        };
+        let Some(current) = self
+            .links
+            .iter()
+            .find(|l| l.key == key)
+            .map(|l| l.state.session_id().map(str::to_string))
+        else {
+            return;
+        };
+        let Some(listed) = self.remotes.get_mut(id) else {
+            return;
+        };
+        if listed.session_id == current {
+            return;
+        }
+        listed.session_id = current;
+        if let Err(e) = self.keys.set_remotes(&self.remotes) {
+            log::warn!("storing the session id: {e}");
+        }
+    }
+
+    /// Starts every link whose attempt is due; whether any was.
+    fn start_due(&mut self) -> bool {
+        let now = self.now;
+        let due: Vec<LinkKey> = self
+            .links
+            .iter()
+            .filter(|l| matches!(l.conn, LinkConn::Waiting(at) if at <= now))
+            .map(|l| l.key)
+            .collect();
+        for key in &due {
+            self.start_connect(*key);
+        }
+        !due.is_empty()
+    }
+
+    /// Starts connecting `key`'s link: over flankr link to the remote's
+    /// addresses in order with its own phone key and `hello` in the
+    /// handshake, or to the daemon's socket.
+    fn start_connect(&mut self, key: LinkKey) {
+        let record = match key {
+            LinkKey::Remote(id) => match self.remotes.get(id) {
+                Some(record) => Some(record.clone()),
+                None => return,
+            },
+            LinkKey::Local => None,
+        };
+        let static_key: Option<Arc<dyn StaticKey>> = match &record {
+            None => None,
+            Some(server) => match self.keys.static_key(&server.key_name) {
+                Ok(Some(k)) => Some(k),
+                Ok(None) => {
+                    self.route(
+                        key,
+                        NetEvent::Error(format!(
+                            "paired with {}, but this client has no key; pair again",
+                            server.name
+                        ))
+                        .into(),
+                    );
+                    self.offline(key);
+                    return;
+                }
+                Err(e) => {
+                    self.route(
+                        key,
+                        NetEvent::Error(format!("reading this client's key: {e}")).into(),
+                    );
+                    self.offline(key);
+                    return;
+                }
+            },
+        };
+        let socket = self.config.socket.clone();
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        if let Some(server) = &record {
+            slot.state.set_session_id(server.session_id.clone());
+        }
+        let mut hello = None;
+        let mut events = Vec::new();
+        for output in slot.state.connected() {
+            match output {
+                Output::Send(request) if hello.is_none() => {
+                    hello = serde_json::to_vec(&request).ok();
+                }
+                Output::Event(e) => events.push(e),
+                other => log::warn!("not sent before hello: {}", output_name(&other)),
+            }
+        }
+        let started = match (hello, record, static_key) {
+            (None, _, _) => {
+                log::error!("the state gave no hello");
+                false
+            }
+            (Some(hello), Some(server), Some(k)) => {
+                match Connection::dial(
+                    &FLANKR_PROFILE,
+                    k,
+                    &server.public_key,
+                    &server.addresses,
+                    Some(&hello),
+                ) {
+                    Ok(conn) => {
+                        slot.conn = LinkConn::Linking {
+                            conn: Box::new(conn),
+                            address: String::new(),
+                            deadline: Duration::MAX,
+                        };
+                        true
+                    }
+                    Err(e) => {
+                        log::error!("connecting to {}: {e}", server.name);
+                        false
+                    }
+                }
+            }
+            (Some(hello), _, _) => {
+                slot.writes.clear();
+                slot.conn = LinkConn::Dialing { hello };
+                self.out.push(NetOut::Dial {
+                    remote: key.remote(),
+                    to: Dial::Unix(socket),
+                });
+                true
+            }
+        };
+        if started {
+            self.drive_link(key);
+        }
+        for e in events {
+            self.route(key, e);
+        }
+        if !started {
+            self.offline(key);
+        }
+    }
+
+    /// `key`'s attempt failed or its connection ended: the next attempt
+    /// is after its backoff (from the start again once it had said hello).
+    fn offline(&mut self, key: LinkKey) {
+        let now = self.now;
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        if slot.state.online() {
+            slot.backoff.reset();
+        }
+        let delay = slot.backoff.next_delay();
+        let was_busy = slot.busy();
+        slot.conn = LinkConn::Waiting(now + delay);
+        slot.writes.clear();
+        let retry_in_ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+        log::info!("net: the connection to {key:?} ended; retrying in {retry_in_ms} ms");
+        let outputs = slot.state.disconnected(retry_in_ms);
+        if was_busy {
+            self.out.push(NetOut::Close {
+                remote: key.remote(),
+            });
+        }
+        self.pending.push_back((key, outputs));
+    }
+
+    /// How the last dial of `key` went.
+    fn dialed(&mut self, key: LinkKey, result: Result<(), String>) {
+        let (now, socket) = (self.now, self.config.socket.clone());
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        match (&mut slot.conn, result) {
+            (LinkConn::Dialing { hello }, Ok(())) => {
+                log::info!("connected to {}", socket.display());
+                let mut open = Open::new(Wire::Socket { line: Vec::new() });
+                open.control.push_back(Control::Json(std::mem::take(hello)));
+                slot.conn = LinkConn::Open(Box::new(open));
+            }
+            (LinkConn::Dialing { .. }, Err(e)) => {
+                log::debug!("connecting to {}: {e}", socket.display());
+                self.offline(key);
+            }
+            (
+                LinkConn::Linking {
+                    conn,
+                    address,
+                    deadline,
+                },
+                result,
+            ) => {
+                match result {
+                    Ok(()) => {
+                        *deadline = now + HANDSHAKE_TIMEOUT;
+                        conn.handle_dialed(address, Ok(()));
+                    }
+                    Err(e) => {
+                        log::debug!("connecting to {address}: {e}");
+                        conn.handle_dialed(address, Err(std::io::ErrorKind::Other));
+                    }
+                }
+                self.drive_link(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// Bytes read from `key`'s connection.
+    fn read(&mut self, key: LinkKey, bytes: &[u8]) {
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        let conn = match &mut slot.conn {
+            LinkConn::Linking { conn, .. } => conn,
+            LinkConn::Open(open) => match &mut open.wire {
+                Wire::Link(conn) => conn,
+                Wire::Socket { line } => {
+                    line.extend_from_slice(bytes);
+                    let mut lines = Vec::new();
+                    while let Some(end) = line.iter().position(|b| *b == b'\n') {
+                        lines.push(line.drain(..=end).collect::<Vec<u8>>());
+                    }
+                    let too_long = line.len() > MAX_LINE;
+                    for line in lines {
+                        if line.len() > MAX_LINE {
+                            log::warn!("a line from the daemon is over {MAX_LINE} bytes");
+                            self.offline(key);
+                            return;
+                        }
+                        self.bytes += line.len() as u64;
+                        self.on_message(key, Message::Json(line));
+                        // The message may have closed it.
+                        if !self.slot_mut(key).is_some_and(|s| s.busy()) {
+                            return;
+                        }
+                    }
+                    if too_long {
+                        log::warn!("a line from the daemon is over {MAX_LINE} bytes");
+                        self.offline(key);
+                    }
+                    return;
+                }
+            },
+            _ => return,
+        };
+        if conn.handle_input(bytes).is_ok() {
+            self.drive_link(key);
+        }
+    }
+
+    /// The last write on `key`'s connection was written.
+    fn written(&mut self, key: LinkKey, transfer: Option<u32>) {
+        let Some(i) = self.index(key) else {
+            return;
+        };
+        let slot = &mut self.links[i];
+        let Some(Some((counted, ours))) = slot.writes.pop_front() else {
+            // The link's own, or none of this connection's.
+            return;
+        };
+        if ours != transfer {
+            log::debug!("written: {transfer:?}, but {ours:?} was being written");
+        }
+        self.bytes += counted;
+        if let Some(transfer) = ours {
+            let outputs = slot.state.binary_written(transfer);
+            self.pending.push_back((key, outputs));
+        }
+    }
+
+    /// `key`'s connection reached its end.
+    fn closed(&mut self, key: LinkKey) {
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        match &mut slot.conn {
+            LinkConn::Waiting(_) => {}
+            LinkConn::Dialing { .. } => self.offline(key),
+            LinkConn::Linking { conn, .. } => {
+                conn.handle_eof();
+                self.drive_link(key);
+            }
+            LinkConn::Open(open) => match &mut open.wire {
+                Wire::Socket { .. } => self.offline(key),
+                Wire::Link(conn) => {
+                    conn.handle_eof();
+                    self.drive_link(key);
+                }
+            },
+        }
+    }
+
+    /// Handshakes and dials that ran out of time move to the next address.
+    fn timeouts(&mut self) {
+        let now = self.now;
+        let late: Vec<LinkKey> = self
+            .links
+            .iter()
+            .filter(|l| matches!(&l.conn, LinkConn::Linking { deadline, .. } if *deadline <= now))
+            .map(|l| l.key)
+            .collect();
+        for key in late {
+            if let Some(LinkConn::Linking { conn, address, .. }) =
+                self.slot_mut(key).map(|s| &mut s.conn)
+            {
+                log::debug!("reconnecting to {address}: timed out");
+                conn.handle_dialed(address, Err(std::io::ErrorKind::TimedOut));
+            }
+            self.drive_link(key);
+        }
+    }
+
+    /// Carries out what `key`'s link machine asks for.
+    fn drive_link(&mut self, key: LinkKey) {
+        loop {
+            let now = self.now;
+            let Some(slot) = self.slot_mut(key) else {
+                return;
+            };
+            let conn = match &mut slot.conn {
+                LinkConn::Linking { conn, .. } => conn,
+                LinkConn::Open(open) => match &mut open.wire {
+                    Wire::Link(conn) => conn,
+                    Wire::Socket { .. } => return,
+                },
+                _ => return,
+            };
+            let Some(output) = conn.poll_output() else {
+                return;
+            };
+            match output {
+                LinkOutput::Transmit(bytes) => {
+                    slot.writes.push_back(None);
+                    self.out.push(NetOut::Write {
+                        remote: key.remote(),
+                        bytes,
+                        transfer: None,
+                    });
+                }
+                LinkOutput::Dial(to) => {
+                    if let LinkConn::Linking {
+                        address, deadline, ..
+                    } = &mut slot.conn
+                    {
+                        address.clone_from(&to);
+                        *deadline = now + CONNECT_TIMEOUT;
+                    }
+                    slot.writes.clear();
+                    self.out.push(NetOut::Dial {
+                        remote: key.remote(),
+                        to: Dial::Tcp(to),
+                    });
+                }
+                LinkOutput::Event(LinkEvent::Ready { .. }) => self.opened(key),
+                LinkOutput::Event(LinkEvent::Message { protocol, bytes }) => {
+                    self.bytes += bytes.len() as u64;
+                    let message = match u8::try_from(protocol) {
+                        Ok(KIND_JSON) => Message::Json(bytes),
+                        Ok(KIND_TERMINAL) => Message::Terminal(bytes),
+                        Ok(KIND_BINARY) => Message::Binary(bytes),
+                        _ => {
+                            log::debug!("ignoring a link message of kind {protocol}");
+                            continue;
+                        }
+                    };
+                    self.on_message(key, message);
+                }
+                LinkOutput::Event(LinkEvent::Closed(reason)) => {
+                    match reason {
+                        CloseReason::Unreachable { .. } => {
+                            log::debug!("connecting to {key:?}: {reason}")
+                        }
+                        _ => log::debug!("the link to {key:?} closed: {reason}"),
+                    }
+                    self.offline(key);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `key`'s handshake finished: the link is open.
+    fn opened(&mut self, key: LinkKey) {
+        let name = match key {
+            LinkKey::Remote(id) => self.remotes.get(id).map(|r| r.name.clone()),
+            LinkKey::Local => None,
+        };
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        let LinkConn::Linking { conn, address, .. } =
+            std::mem::replace(&mut slot.conn, LinkConn::Waiting(Duration::ZERO))
+        else {
+            return;
+        };
+        log::info!("connected to {} at {address}", name.unwrap_or_default());
+        slot.conn = LinkConn::Open(Box::new(Open::new(Wire::Link(conn))));
+    }
+
+    /// A message on `key`'s connection, to its session after the clock (a
+    /// terminal frame after the time of day only).
+    fn on_message(&mut self, key: LinkKey, message: Message) {
+        let tick = self.tick_for(key);
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        let outputs = match message {
+            Message::Terminal(frame) => slot.state.terminal_frame(&frame),
+            Message::Binary(message) => {
+                let mut outputs = slot.state.tick(tick);
+                outputs.extend(slot.state.binary(&message));
+                outputs
+            }
+            Message::Json(message) => match serde_json::from_slice::<Incoming>(&message) {
+                Ok(message) => {
+                    let mut outputs = slot.state.tick(tick);
+                    outputs.extend(slot.state.incoming(message));
+                    outputs
+                }
+                Err(e) => {
+                    log::warn!("a message from the daemon is not JSON-RPC: {e}");
+                    return;
+                }
+            },
+            other => {
+                log::debug!("ignoring a link message of kind {:?}", other.kind());
+                return;
+            }
+        };
+        self.pending.push_back((key, outputs));
+        self.persist_session(key);
+        self.keep_list(key);
+    }
+
+    /// Gives `key`'s next write, if none is being written: from control
+    /// while it has any, else one CHUNK.
+    fn write_next(&mut self, key: LinkKey) {
+        let Some(i) = self.index(key) else {
+            return;
+        };
+        loop {
+            let slot = &mut self.links[i];
+            let LinkConn::Open(open) = &mut slot.conn else {
+                return;
+            };
+            if slot.writes.iter().any(Option::is_some) {
+                return;
+            }
+            let (message, transfer) = if let Some(c) = open.control.pop_front() {
+                (c, None)
+            } else if let Some((m, t)) = open.bulk.pop_front() {
+                (Control::Binary(m), Some(t))
+            } else {
+                return;
+            };
+            let (bytes, counted) = match (&mut open.wire, message) {
+                (Wire::Socket { .. }, Control::Json(mut line)) => {
+                    line.push(b'\n');
+                    let n = line.len() as u64;
+                    (line, n)
+                }
+                // The socket carries no kind 2 (decision 3.2): dropped, a
+                // CHUNK as written.
+                (Wire::Socket { .. }, Control::Binary(_)) => {
+                    log::warn!("a binary message for the local socket dropped");
+                    if let Some(transfer) = transfer {
+                        let outputs = slot.state.binary_written(transfer);
+                        self.pending.push_back((key, outputs));
+                    }
+                    continue;
+                }
+                (Wire::Link(conn), message) => {
+                    let (kind, message) = match message {
+                        Control::Json(m) => (KIND_JSON, m),
+                        Control::Binary(m) => (KIND_BINARY, m),
+                    };
+                    if let Err(e) = conn.send(kind.into(), &message) {
+                        log::debug!("writing to the daemon: {e}");
+                        self.offline(key);
+                        return;
+                    }
+                    let mut bytes = Vec::new();
+                    while let Some(output) = conn.poll_output() {
+                        match output {
+                            LinkOutput::Transmit(b) => bytes.extend_from_slice(&b),
+                            other => log::debug!("after a send: {other:?}"),
+                        }
+                    }
+                    (bytes, message.len() as u64)
+                }
+            };
+            slot.writes.push_back(Some((counted, transfer)));
+            self.out.push(NetOut::Write {
+                remote: key.remote(),
+                bytes,
+                transfer,
+            });
+            return;
+        }
+    }
+}
+
+/// What an output is, for the log.
+fn output_name<E>(output: &Output<E>) -> String {
+    match output {
+        Output::Event(_) => "an event".to_string(),
+        Output::Send(r) => r.method.clone(),
+        Output::Notify(n) => n.method.clone(),
+        Output::Close(why) => format!("close ({why})"),
+        Output::Remove { .. } => "remove".to_string(),
+        Output::Reconnect => "reconnect".to_string(),
     }
 }
 
@@ -1268,9 +1972,12 @@ fn keep<I>(kept: &mut Vec<(&'static str, I)>, name: &'static str, input: I) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use libflankr_proto::link::StaticKey;
+    use libflankr_proto::link::{MODE_RECONNECT, StaticKeypair, generate_keypair};
+    use libflankr_proto::{Id, Request, Response};
+    use serde_json::json;
 
     use super::*;
     use crate::keys::ServerRecord;
@@ -1293,6 +2000,18 @@ mod tests {
         Mic(bool),
         Say(&'static str),
         Plugin,
+        /// Sends a request with this method.
+        Send(&'static str),
+        /// Queues `control` kind-2 messages and `chunks` CHUNKs of
+        /// transfer 7.
+        Blob {
+            control: u8,
+            chunks: u8,
+        },
+        /// The session closes the connection (a ping gone unanswered).
+        Close,
+        /// The session asks to connect now (a refresh).
+        Reconnect,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1316,6 +2035,8 @@ mod tests {
         log: Shared,
         terminals: Arc<Terminals>,
         session_id: Option<String>,
+        online: bool,
+        binary: Vec<(Vec<u8>, Option<u32>)>,
     }
 
     impl Test {
@@ -1345,6 +2066,8 @@ mod tests {
                 log: Arc::clone(log),
                 terminals,
                 session_id: None,
+                online: false,
+                binary: Vec::new(),
             };
             t.note("new");
             t
@@ -1357,7 +2080,7 @@ mod tests {
                 In::Setting(_) => Route::AllKept("setting", input),
                 In::Drawer(_) => Route::ActiveKept("drawer", input),
                 In::Mic(_) => Route::All(input),
-                In::Say(_) | In::Plugin => Route::Active(input),
+                _ => Route::Active(input),
             }
         }
 
@@ -1372,7 +2095,24 @@ mod tests {
         fn input(&mut self, input: In) -> Vec<Output<Ev>> {
             let what = format!("{input:?}");
             self.note(what.clone());
-            vec![Output::Event(Ev::Saw(self.n, what))]
+            let mut out = vec![Output::Event(Ev::Saw(self.n, what))];
+            match input {
+                In::Send(method) => {
+                    out.push(Output::Send(Request::new(Id::Number(9), method, json!({}))))
+                }
+                In::Blob { control, chunks } => {
+                    for i in 0..control {
+                        self.binary.push((format!("c{i}").into_bytes(), None));
+                    }
+                    for i in 0..chunks {
+                        self.binary.push((format!("k{i}").into_bytes(), Some(7)));
+                    }
+                }
+                In::Close => out.push(Output::Close("no answer to a ping".into())),
+                In::Reconnect => out.push(Output::Reconnect),
+                _ => {}
+            }
+            out
         }
 
         fn tick(&mut self, now: Duration) -> Vec<Output<Ev>> {
@@ -1392,31 +2132,49 @@ mod tests {
         }
 
         fn connected(&mut self) -> Vec<Output<Ev>> {
+            self.note("connected");
+            let hello = Request::new(
+                Id::Number(1),
+                "hello",
+                json!({"session_id": self.session_id}),
+            );
+            vec![Output::Send(hello)]
+        }
+
+        fn disconnected(&mut self, retry_in_ms: u32) -> Vec<Output<Ev>> {
+            self.online = false;
+            self.note(format!("disconnected {retry_in_ms}"));
             Vec::new()
         }
 
-        fn disconnected(&mut self, _: u32) -> Vec<Output<Ev>> {
+        fn incoming(&mut self, message: Incoming) -> Vec<Output<Ev>> {
+            self.online = true;
+            if let Incoming::Response(r) = &message
+                && let Some(id) = r.result.as_ref().and_then(|v| v["session_id"].as_str())
+            {
+                self.session_id = Some(id.to_string());
+            }
+            self.note("incoming");
+            vec![Output::Event(Ev::Saw(self.n, "incoming".into()))]
+        }
+
+        fn terminal_frame(&mut self, frame: &[u8]) -> Vec<Output<Ev>> {
+            self.note(format!("frame {}", frame.len()));
             Vec::new()
         }
 
-        fn incoming(&mut self, _: Incoming) -> Vec<Output<Ev>> {
+        fn binary(&mut self, bytes: &[u8]) -> Vec<Output<Ev>> {
+            self.note(format!("binary {}", bytes.len()));
             Vec::new()
         }
 
-        fn terminal_frame(&mut self, _: &[u8]) -> Vec<Output<Ev>> {
-            Vec::new()
-        }
-
-        fn binary(&mut self, _: &[u8]) -> Vec<Output<Ev>> {
-            Vec::new()
-        }
-
-        fn binary_written(&mut self, _: u32) -> Vec<Output<Ev>> {
+        fn binary_written(&mut self, transfer: u32) -> Vec<Output<Ev>> {
+            self.note(format!("written {transfer}"));
             Vec::new()
         }
 
         fn take_binary(&mut self) -> Vec<(Vec<u8>, Option<u32>)> {
-            Vec::new()
+            std::mem::take(&mut self.binary)
         }
 
         fn terminals(&self) -> &Arc<Terminals> {
@@ -1429,7 +2187,7 @@ mod tests {
         }
 
         fn online(&self) -> bool {
-            false
+            self.online
         }
 
         fn session_id(&self) -> Option<&str> {
@@ -1451,10 +2209,11 @@ mod tests {
         }
     }
 
-    /// Keys in memory: the remotes list, and no static keys.
+    /// Keys in memory: the remotes list, and the static keys given.
     #[derive(Default)]
     struct Keys {
         remotes: Arc<Mutex<Remotes>>,
+        keys: HashMap<String, Arc<dyn StaticKey>>,
     }
 
     impl KeyStore for Keys {
@@ -1467,8 +2226,8 @@ mod tests {
             Ok(())
         }
 
-        fn static_key(&mut self, _: &str) -> Result<Option<Arc<dyn StaticKey>>, String> {
-            Ok(None)
+        fn static_key(&mut self, name: &str) -> Result<Option<Arc<dyn StaticKey>>, String> {
+            Ok(self.keys.get(name).cloned())
         }
 
         fn generate_static_key(&mut self, _: &str) -> Result<Arc<dyn StaticKey>, String> {
@@ -1490,17 +2249,38 @@ mod tests {
         stored: Arc<Mutex<Remotes>>,
         a: RemoteId,
         b: RemoteId,
+        /// The routing tests' rigs: their connections are left out of the
+        /// log and events.
+        quiet: bool,
     }
 
-    /// `Net` with `count` remotes paired (0 to 2), the first active.
+    /// `Net` with `count` remotes paired (0 to 2), the first active, and
+    /// no keys for them.
     fn rig(count: usize) -> (Rig, Vec<Ev>) {
-        let (a, b) = (record(1), record(2));
+        let list = [record(1), record(2)].into_iter().take(count).collect();
+        let (mut rig, out) = setup(list, HashMap::new());
+        rig.quiet = true;
+        let events = rig.quiet_events(out);
+        (rig, events)
+    }
+
+    /// `Net` with `list` paired, the first active, and `keys`; what it
+    /// gave at the start.
+    fn setup(
+        list: Vec<ServerRecord>,
+        keys: HashMap<String, Arc<dyn StaticKey>>,
+    ) -> (Rig, Vec<NetOut<Test>>) {
+        let (a, b) = (
+            list.first().map_or(record(1).id, |r| r.id),
+            list.get(1).map_or(record(2).id, |r| r.id),
+        );
         let mut remotes = Remotes::default();
-        remotes.list = [a.clone(), b.clone()].into_iter().take(count).collect();
+        remotes.list = list;
         remotes.active = remotes.list.first().map(|r| r.id);
         let stored = Arc::new(Mutex::new(remotes));
         let keys = Keys {
             remotes: Arc::clone(&stored),
+            keys,
         };
         let log = Shared::default();
         let config = NetConfig {
@@ -1515,20 +2295,37 @@ mod tests {
             loopback_pairing: true,
         };
         let mut net = Net::new(config, Arc::clone(&log), Box::new(keys));
-        let events = events(net.start(Duration::ZERO, 1_000));
+        let out = net.start(Duration::ZERO, 1_000);
         let rig = Rig {
             net,
             log,
             stored,
-            a: a.id,
-            b: b.id,
+            a,
+            b,
+            quiet: false,
         };
-        (rig, events)
+        (rig, out)
     }
 
     impl Rig {
         fn send(&mut self, input: In) -> Vec<Ev> {
-            events(self.net.handle(NetIn::Input(input)))
+            let out = self.net.handle(NetIn::Input(input));
+            self.quiet_events(out)
+        }
+
+        /// `out`'s events, but a quiet rig's "no key" errors.
+        fn quiet_events(&self, out: Vec<NetOut<Test>>) -> Vec<Ev> {
+            events(out)
+                .into_iter()
+                .filter(|e| {
+                    !self.quiet
+                        || !matches!(e, Ev::Net(NetEvent::Error(m)) if m.contains("has no key"))
+                })
+                .collect()
+        }
+
+        fn input(&mut self, input: In) -> Vec<NetOut<Test>> {
+            self.net.handle(NetIn::Input(input))
         }
 
         fn tick(&mut self, ms: u64) -> Vec<NetOut<Test>> {
@@ -1543,6 +2340,9 @@ mod tests {
             std::mem::take(&mut self.log.lock().unwrap().lines)
                 .into_iter()
                 .filter(|l| !l.contains(" tick "))
+                .filter(|l| {
+                    !self.quiet || !(l.ends_with(" connected") || l.contains(" disconnected "))
+                })
                 .collect()
         }
     }
@@ -1785,5 +2585,428 @@ mod tests {
         rig.send(In::Say("x"));
         let lines = rig.log.lock().unwrap().lines.clone();
         assert_eq!(&lines[lines.len() - 2..], ["1 tick 260", "1 Say(\"x\")"]);
+    }
+
+    // --- The connections (round 2) -----------------------------------------
+
+    fn dials(out: &[NetOut<Test>]) -> Vec<(RemoteKey, Dial)> {
+        out.iter()
+            .filter_map(|o| match o {
+                NetOut::Dial { remote, to } => Some((*remote, to.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn writes(out: &[NetOut<Test>]) -> Vec<(Vec<u8>, Option<u32>)> {
+        out.iter()
+            .filter_map(|o| match o {
+                NetOut::Write {
+                    bytes, transfer, ..
+                } => Some((bytes.clone(), *transfer)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The one write in `out`, of no transfer.
+    fn one(out: &[NetOut<Test>]) -> Vec<u8> {
+        let mut w = writes(out);
+        assert_eq!(w.len(), 1, "one write");
+        let (bytes, transfer) = w.remove(0);
+        assert_eq!(transfer, None);
+        bytes
+    }
+
+    fn closes(out: &[NetOut<Test>]) -> usize {
+        out.iter()
+            .filter(|o| matches!(o, NetOut::Close { .. }))
+            .count()
+    }
+
+    fn wake(out: &[NetOut<Test>]) -> Duration {
+        match out.last() {
+            Some(NetOut::WakeAt(at)) => *at,
+            _ => panic!("no WakeAt last"),
+        }
+    }
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    impl Rig {
+        fn at(&mut self, now: Duration) -> Vec<NetOut<Test>> {
+            self.net.handle(NetIn::Tick { now, unix: 1_000 })
+        }
+
+        fn give(&mut self, input: NetIn<Test>) -> Vec<NetOut<Test>> {
+            self.net.handle(input)
+        }
+    }
+
+    const NOTE: &[u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"x\",\"params\":{}}\n";
+
+    #[test]
+    fn the_local_socket_says_hello_first_and_reads_lines() {
+        let (mut rig, out) = setup(Vec::new(), HashMap::new());
+        let local = RemoteKey::Local;
+        assert_eq!(dials(&out), [(local, Dial::Unix("/nonexistent".into()))]);
+        assert_eq!(rig.log(), ["1 new", "1 background false", "1 connected"]);
+        // Open: `hello` is the first line.
+        let out = rig.give(NetIn::Dialed { remote: local });
+        let hello = one(&out);
+        assert!(hello.ends_with(b"\n"));
+        let request: Request = serde_json::from_slice(&hello).unwrap();
+        assert_eq!(request.method, "hello");
+        assert_eq!(rig.net.link_bytes(), 0);
+        assert!(
+            writes(&rig.give(NetIn::Written {
+                remote: local,
+                transfer: None
+            }))
+            .is_empty()
+        );
+        assert_eq!(rig.net.link_bytes(), hello.len() as u64);
+        // Lines, whole or in parts.
+        let (first, rest) = NOTE.split_at(10);
+        let mut bytes = NOTE.to_vec();
+        bytes.extend_from_slice(first);
+        let events = events(rig.give(NetIn::Bytes {
+            remote: local,
+            bytes,
+        }));
+        assert_eq!(events, [Ev::Saw(1, "incoming".into())]);
+        rig.give(NetIn::Bytes {
+            remote: local,
+            bytes: rest.to_vec(),
+        });
+        assert_eq!(rig.log(), ["1 incoming", "1 incoming"]);
+        assert_eq!(rig.net.link_bytes(), (hello.len() + 2 * NOTE.len()) as u64);
+        // One write at a time, in order.
+        let out = rig.input(In::Send("a"));
+        assert_eq!(writes(&out).len(), 1);
+        assert!(writes(&rig.input(In::Send("b"))).is_empty());
+        let out = rig.give(NetIn::Written {
+            remote: local,
+            transfer: None,
+        });
+        let b = one(&out);
+        let b: Request = serde_json::from_slice(&b).unwrap();
+        assert_eq!(b.method, "b");
+        rig.log();
+        // Its end: after the backoff, from the start since it was online.
+        let out = rig.give(NetIn::Closed { remote: local });
+        assert_eq!(rig.log(), ["1 disconnected 1000"]);
+        assert_eq!(closes(&out), 1);
+        assert!(dials(&rig.at(Duration::from_millis(999))).is_empty());
+        let out = rig.at(secs(1));
+        assert_eq!(dials(&out).len(), 1);
+        // Not reached: doubled.
+        let out = rig.give(NetIn::DialFailed {
+            remote: local,
+            error: "refused".into(),
+        });
+        assert_eq!(closes(&out), 1);
+        assert!(rig.log().contains(&"1 disconnected 2000".to_string()));
+        assert!(dials(&rig.at(Duration::from_millis(2_999))).is_empty());
+        assert_eq!(dials(&rig.at(secs(3))).len(), 1);
+    }
+
+    #[test]
+    fn a_line_over_the_limit_closes_the_socket() {
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        let local = RemoteKey::Local;
+        rig.give(NetIn::Dialed { remote: local });
+        rig.log();
+        let out = rig.give(NetIn::Bytes {
+            remote: local,
+            bytes: vec![b'x'; MAX_LINE + 1],
+        });
+        assert_eq!(closes(&out), 1);
+        assert_eq!(rig.log(), ["1 disconnected 1000"]);
+    }
+
+    /// The daemon's side of a link, for the tests.
+    struct Daemon {
+        conn: Connection,
+    }
+
+    impl Daemon {
+        /// Reads the phone's first handshake message (after the mode byte),
+        /// authorizes it, and gives its reply and the `hello` it carried.
+        fn accept(key: StaticKeypair, handshake: &[u8]) -> (Daemon, Vec<u8>, Vec<u8>) {
+            assert_eq!(handshake[0], MODE_RECONNECT);
+            let mut conn = Connection::server(&FLANKR_PROFILE, key).unwrap();
+            conn.handle_input(&handshake[1..]).unwrap();
+            let mut daemon = Daemon { conn };
+            assert!(matches!(
+                daemon.outputs()[..],
+                [LinkOutput::Event(LinkEvent::Authorize { .. })]
+            ));
+            daemon.conn.authorize(true).unwrap();
+            let mut reply = Vec::new();
+            let mut hello = Vec::new();
+            for o in daemon.outputs() {
+                match o {
+                    LinkOutput::Transmit(b) => reply.extend(b),
+                    LinkOutput::Event(LinkEvent::Ready { first, .. }) => hello = first,
+                    _ => {}
+                }
+            }
+            (daemon, reply, hello)
+        }
+
+        fn outputs(&mut self) -> Vec<LinkOutput> {
+            std::iter::from_fn(|| self.conn.poll_output()).collect()
+        }
+
+        fn send(&mut self, kind: u8, message: &[u8]) -> Vec<u8> {
+            self.conn.send(kind.into(), message).unwrap();
+            let mut bytes = Vec::new();
+            for o in self.outputs() {
+                if let LinkOutput::Transmit(b) = o {
+                    bytes.extend(b);
+                }
+            }
+            bytes
+        }
+
+        /// The messages in what the phone wrote, as `(kind, bytes)`.
+        fn read(&mut self, bytes: &[u8]) -> Vec<(u16, Vec<u8>)> {
+            self.conn.handle_input(bytes).unwrap();
+            self.outputs()
+                .into_iter()
+                .filter_map(|o| match o {
+                    LinkOutput::Event(LinkEvent::Message { protocol, bytes }) => {
+                        Some((protocol, bytes))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// One remote over the link, at two addresses, with this phone's key.
+    fn link_rig() -> (Rig, Vec<NetOut<Test>>, StaticKeypair, RemoteKey) {
+        let server = generate_keypair().unwrap();
+        let phone = generate_keypair().unwrap();
+        let mut record = ServerRecord::new(
+            "m1".to_string(),
+            server.public,
+            vec!["10.0.0.1:7347".into(), "10.0.0.2:7347".into()],
+        );
+        record.session_id = Some("companion:s1".into());
+        let mut keys: HashMap<String, Arc<dyn StaticKey>> = HashMap::new();
+        keys.insert(record.key_name.clone(), Arc::new(phone));
+        let (rig, out) = setup(vec![record], keys);
+        let remote = RemoteKey::Remote(rig.a);
+        (rig, out, server, remote)
+    }
+
+    /// The link of [`link_rig`], open on its first address.
+    fn open_link() -> (Rig, Daemon, RemoteKey) {
+        let (mut rig, _, server, remote) = link_rig();
+        let out = rig.give(NetIn::Dialed { remote });
+        let handshake = one(&out);
+        let (daemon, reply, _) = Daemon::accept(server, &handshake);
+        rig.give(NetIn::Written {
+            remote,
+            transfer: None,
+        });
+        rig.give(NetIn::Bytes {
+            remote,
+            bytes: reply,
+        });
+        rig.log();
+        (rig, daemon, remote)
+    }
+
+    #[test]
+    fn the_link_tries_each_address_and_carries_hello_in_its_handshake() {
+        let (mut rig, out, server, remote) = link_rig();
+        assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.1:7347".into()))]);
+        // The first is not reached: the second.
+        let out = rig.give(NetIn::DialFailed {
+            remote,
+            error: "refused".into(),
+        });
+        assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.2:7347".into()))]);
+        let out = rig.give(NetIn::Dialed { remote });
+        let handshake = one(&out);
+        let (mut daemon, reply, hello) = Daemon::accept(server, &handshake);
+        let hello: Request = serde_json::from_slice(&hello).unwrap();
+        assert_eq!(hello.method, "hello");
+        // The record's session goes with it.
+        assert_eq!(hello.params["session_id"], "companion:s1");
+        rig.give(NetIn::Written {
+            remote,
+            transfer: None,
+        });
+        rig.give(NetIn::Bytes {
+            remote,
+            bytes: reply,
+        });
+        assert_eq!(rig.net.link_bytes(), 0);
+        // A message of each kind reaches the session.
+        let bytes = daemon.send(KIND_JSON, &NOTE[..NOTE.len() - 1]);
+        let events = events(rig.give(NetIn::Bytes { remote, bytes }));
+        // Online now, in its row.
+        let [Ev::Saw(1, incoming), Ev::Net(NetEvent::Remotes(rows))] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(incoming, "incoming");
+        assert!(rows[0].online);
+        let bytes = daemon.send(KIND_TERMINAL, b"frame");
+        rig.give(NetIn::Bytes { remote, bytes });
+        let bytes = daemon.send(KIND_BINARY, b"bin");
+        rig.give(NetIn::Bytes { remote, bytes });
+        let log = rig.log();
+        assert!(log.ends_with(&[
+            "1 incoming".to_string(),
+            "1 frame 5".to_string(),
+            "1 binary 3".to_string()
+        ]));
+        assert_eq!(rig.net.link_bytes(), (NOTE.len() - 1 + 5 + 3) as u64);
+    }
+
+    #[test]
+    fn an_answer_that_names_a_session_is_kept_in_the_record() {
+        let (mut rig, mut daemon, remote) = open_link();
+        let answer = Response::ok(Id::Number(1), json!({"session_id": "companion:s2"}));
+        let bytes = daemon.send(KIND_JSON, &serde_json::to_vec(&answer).unwrap());
+        rig.give(NetIn::Bytes { remote, bytes });
+        assert_eq!(
+            rig.stored.lock().unwrap().list[0].session_id.as_deref(),
+            Some("companion:s2")
+        );
+    }
+
+    #[test]
+    fn a_handshake_or_dial_that_runs_out_of_time_moves_on() {
+        let (mut rig, _, _, remote) = link_rig();
+        // The first dial never answers.
+        let out = rig.at(CONNECT_TIMEOUT);
+        assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.2:7347".into()))]);
+        // The second's handshake never answers: none is left.
+        rig.give(NetIn::Dialed { remote });
+        rig.log();
+        let out = rig.at(CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT);
+        assert!(dials(&out).is_empty());
+        assert_eq!(rig.log(), ["1 disconnected 1000"]);
+        assert_eq!(closes(&out), 1);
+        let late = CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT;
+        assert_eq!(wake(&out), late + TICK);
+        assert!(dials(&rig.at(late + TICK)).is_empty());
+        let out = rig.at(late + secs(1));
+        assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.1:7347".into()))]);
+    }
+
+    #[test]
+    fn writes_go_one_at_a_time_control_first_then_one_chunk() {
+        let (mut rig, mut daemon, remote) = open_link();
+        let mut seen = Vec::new();
+        let mut out = rig.input(In::Send("a"));
+        // Queued behind it: two kind-2 messages and two CHUNKs, then a
+        // request.
+        out.extend(rig.input(In::Blob {
+            control: 2,
+            chunks: 2,
+        }));
+        out.extend(rig.input(In::Send("b")));
+        for _ in 0..6 {
+            let w = writes(&out);
+            assert_eq!(w.len(), 1, "one write at a time");
+            let (bytes, transfer) = w.into_iter().next().unwrap();
+            for (kind, message) in daemon.read(&bytes) {
+                let text = match u8::try_from(kind).unwrap() {
+                    KIND_JSON => {
+                        let r: Request = serde_json::from_slice(&message).unwrap();
+                        format!("json {}", r.method)
+                    }
+                    _ => format!("bin {}", String::from_utf8(message).unwrap()),
+                };
+                seen.push((text, transfer));
+            }
+            out = rig.give(NetIn::Written { remote, transfer });
+        }
+        assert!(writes(&out).is_empty());
+        assert_eq!(
+            seen,
+            [
+                ("json a".to_string(), None),
+                ("bin c0".to_string(), None),
+                ("bin c1".to_string(), None),
+                ("json b".to_string(), None),
+                ("bin k0".to_string(), Some(7)),
+                ("bin k1".to_string(), Some(7)),
+            ]
+        );
+        // Each CHUNK written is the session's to hear.
+        let log = rig.log();
+        assert_eq!(
+            log.iter().filter(|l| l.as_str() == "1 written 7").count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_remote_removed_has_its_connection_closed() {
+        let (mut rig, _, remote) = open_link();
+        let out = rig.input(In::Net(NetInput::Unpair));
+        let ends: Vec<RemoteKey> = out
+            .iter()
+            .filter_map(|o| match o {
+                NetOut::Close { remote } => Some(*remote),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [remote]);
+        // With none left, the local socket comes in.
+        assert_eq!(
+            dials(&out),
+            [(RemoteKey::Local, Dial::Unix("/nonexistent".into()))]
+        );
+    }
+
+    #[test]
+    fn the_handshake_written_late_is_not_taken_for_a_message() {
+        let (mut rig, _, server, remote) = link_rig();
+        let handshake = one(&rig.give(NetIn::Dialed { remote }));
+        let (_, reply, _) = Daemon::accept(server, &handshake);
+        // Open before the driver said the handshake was written.
+        rig.give(NetIn::Bytes {
+            remote,
+            bytes: reply,
+        });
+        assert_eq!(writes(&rig.input(In::Send("a"))).len(), 1);
+        // The handshake's: "b" still waits for "a".
+        let out = rig.give(NetIn::Written {
+            remote,
+            transfer: None,
+        });
+        assert!(writes(&out).is_empty());
+        assert!(writes(&rig.input(In::Send("b"))).is_empty());
+        let out = rig.give(NetIn::Written {
+            remote,
+            transfer: None,
+        });
+        assert_eq!(writes(&out).len(), 1);
+    }
+
+    #[test]
+    fn a_ping_gone_unanswered_closes_the_link_and_a_refresh_dials_at_once() {
+        let (mut rig, mut daemon, remote) = open_link();
+        // Online: the backoff starts over.
+        let bytes = daemon.send(KIND_JSON, &NOTE[..NOTE.len() - 1]);
+        rig.give(NetIn::Bytes { remote, bytes });
+        rig.log();
+        let out = rig.input(In::Close);
+        assert_eq!(closes(&out), 1);
+        assert_eq!(rig.log(), ["1 Close", "1 disconnected 1000"]);
+        // A refresh while waiting: dialed now, from its first address.
+        let out = rig.input(In::Reconnect);
+        assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.1:7347".into()))]);
+        assert_eq!(rig.log(), ["1 Reconnect", "1 connected"]);
     }
 }
