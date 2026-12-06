@@ -1625,3 +1625,53 @@ over libhardline (pinned by git rev), fixed to flankr's profile.
   device code, the pairing words and the pairing messages), with no
   tokio. `link` now turns it on and adds the tokio streams and
   handshakes as before; every path under `link` is unchanged.
+
+## libflankr 0.1.0 — 2026-12-05 (the commit tagged `libflankr-v0.1.0`)
+
+The first version of `libflankr`, the client side of flankr apart from
+voice and the phone's screens, moved out of flankr-companion
+(docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md). Another project
+uses it as a git dependency. Its public API:
+
+- **Added:** the re-exported crates `libflankr_proto` (with its feature
+  `link-core`, no tokio), `libflankr_term`, `libflankr_blob` and
+  `libhardline` (rev cf596d5).
+- **Added:** `net`, the connections to every remote, sans-IO: `Net<S>`
+  (`new`, `start`, `handle`, `link_bytes`, `terminals`), `NetIn`,
+  `NetOut`, `RemoteKey`, `Dial`, `NetConfig`, the `Session` trait,
+  `Route`, `NetInput`, `NetEvent` and `DeviceCodeFallback`; `Backoff`
+  (libhardline's); the constants `TICK`, `MAX_LINE`, `CONNECT_TIMEOUT`,
+  `HANDSHAKE_TIMEOUT`, `PAIRING_RETRY`, `PAIRING_WINDOW`,
+  `REVOKE_TIMEOUT`, `CHECK_TIMEOUT` and `RESULT_GRACE`.
+- **Added:** `drive`, `Net` run over a runtime: `drive()` and the traits
+  `Runtime`, `Stream`, `ReadHalf` and `WriteHalf` (native `async fn`),
+  re-exported at the root.
+- **Added:** `runtime`: `Tokio` with `TokioStream`, `TokioRead` and
+  `TokioWrite` (feature `tokio`), and `AsyncIo` with `AsyncIoStream`
+  (feature `async-io`).
+- **Added:** `client` (feature `thread`, which turns on `tokio`):
+  `Client<S>` (`spawn`, `spawn_tapped`, `send`, `poll`, `wait_timeout`,
+  `link_bytes`, `terminals`), `ClientConfig` (`NetConfig`, with
+  `NetConfig::new`), `default_device_name`, `device_name_from` and
+  `default_socket_path`; `Client` and `ClientConfig` at the root.
+- **Added:** `core`: `Core<T>`, the connection's state every client
+  needs (`hello`, request ids and replies, pings, capabilities, plugin
+  calls, terminals and transfers), `CoreEvent`, `Routed`,
+  `TerminalEvent`, `Capabilities`, and `PING_IDLE`,
+  `PING_IDLE_BACKGROUND`, `PING_WAIT` and `PING_WAIT_RESUME`.
+- **Added:** `output::Output<E>`, at the root: what a session asks its
+  driver to do.
+- **Added:** `blob`: `Blobs`, `BlobOutput`, `Attachment`, `PreviewCache`,
+  `token`, `PREVIEW_CACHE_FOLDER` and `PREVIEW_CACHE_MAX`.
+- **Added:** `keys`: `KeyStore`, `FileKeyStore`, `Remotes`, `RemoteInfo`,
+  `encode_remotes`, `decode_remotes` and `migrated`, with libhardline's
+  `RemoteId`, `ServerRecord`, `base_hostname`, `decode_legacy_server`,
+  `fingerprint_hex`, `nickname`, `LEGACY_KEY_NAME`, `MAX_REMOTES` and
+  `NICKNAME_MAX`.
+- **Added:** `remote_state`: `RemoteStore`, `LastSession`, `StateMeta`,
+  `STATE_FILE`, `SESSIONS_FILE` and `STATE_SCHEMA`.
+- **Added:** `scan`: `read`, `read_data_url`, `read_qr`, `Pairing`,
+  `DATA_URL_PREFIX` and libhardline's `is_loopback`.
+- **Added:** `terminal`: `Terminals`, `TerminalStatus` and `key_batches`.
+- No feature is on by default; with none, the crate does no I/O and
+  needs no async runtime.
