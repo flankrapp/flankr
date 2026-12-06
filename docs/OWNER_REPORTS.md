@@ -949,3 +949,25 @@ terminal; pasting the printed `data:image/png;base64,` URL paired at
 **Status.** Not investigated yet. The terminal QR printing is flankr's own
 code (the half-height QR and camera normalization plan), unchanged by the
 extraction.
+
+## 2026-12-05 20:31 EST — Owner: the terminal QR from `flankr pair` still does not scan
+
+**Report.** Testing the companion app on flankr-companion 0.8.17, the
+owner, verbatim: "it's still failing to scan the terminal-based QR code".
+This follows the report of 2026-11-19 21:25 EST, which was not
+investigated.
+
+**Cause, found.** `src/pair.rs` (`Shown::new`) renders the code with
+`qrcodeurl::Terminal::DarkOnLight`: dark modules are drawn as half-block
+glyphs in the terminal's foreground colour. On a terminal with a dark
+theme the foreground is light, so the code appears light on dark,
+reversed. The app's decoder, rqrr 0.11 (quirc's detector) in libmobile's
+`camera/qr/scan.rs`, finds only dark-on-light codes and does not retry an
+inverted frame. Checked with the same rqrr and a version 8 (49-module)
+code of a pairing link's length: black on white decodes, the same image
+inverted is not found. The `data:` URL's PNG is always black on white,
+which is why pasting it paired.
+
+**Status.** A fix is proposed to the owner: the terminal code drawn in
+explicit colours (black on white) whatever the theme, and the scanner
+also trying an inverted frame. Nothing is changed yet.
