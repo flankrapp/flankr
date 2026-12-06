@@ -5604,3 +5604,15 @@ byte-identical through all four rounds.
    points as `State`'s.
 6. **The terminal book's items are `pub(crate)` again in step 6,** not
    step 7: nothing outside libflankr uses them any more.
+
+## 2026-12-05 19:11 EST — libflankr: sans-IO connections, runtimes behind features
+
+Plan: `docs/design/20261205_01_LIBFLANKR_EXTRACTION_PLAN.md`, by its
+2026-12-05 19:11 EST amendment, on the owner's instruction. The connection thread no
+longer moves to libflankr as it is: it becomes `Net`, a sans-IO state
+machine over libhardline-core's sans-IO link and pairing, driven by
+`drive` over async `Runtime` and `Stream` traits, with runtimes for
+tokio and async-io and the companion's dedicated thread (`Client`)
+behind the features `tokio`, `async-io` and `thread`. Steps 1 to 6 are
+unchanged; step 7 is the machine, step 8 the drivers, and the example,
+the 0.1.0 release and the companion's 0.8.17 follow as steps 9 and 10.

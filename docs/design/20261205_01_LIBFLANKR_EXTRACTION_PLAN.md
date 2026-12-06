@@ -459,3 +459,96 @@ The owner approved this plan on 2026-12-05 ("approve and implement, in
 another subagent on a main-desktop branch"). Implementation starts with
 step 1, on the branch `main-desktop`. From now on this document changes
 only by amendments, on the owner's explicit instruction (Rule 1.5).
+
+## Amendment — 2026-12-05 19:11 EST: sans-IO connections with async traits, runtimes behind features
+
+The owner, 2026-12-05: "connections in libflankr should be sans-io with
+async traits, connection threads or similar enabled via features"; to the
+proposal below, "yes, include async-io".
+
+This replaces decision 4 ("The runtime stays tokio"), decisions 12 and 13,
+and steps 7, 8 and 9. Decisions 1 to 3, 5 to 11 and 14 and steps 1 to 6
+stand, except that decision 3's `tokio` becomes optional (item 3 here)
+and decision 14's example uses the `tokio` runtime.
+
+1. **A sans-IO connection machine.** `libflankr::net::Net<S: Session>`
+   is a state machine with no I/O, no threads and no clock of its own,
+   for every remote at once. It takes `NetIn` and gives `NetOut`:
+
+   ```rust
+   pub enum NetIn<S: Session> {
+       Input(S::Input),                                   // from the app
+       Dialed { remote: RemoteKey },                      // a stream is open
+       DialFailed { remote: RemoteKey, error: String },
+       Bytes { remote: RemoteKey, bytes: Vec<u8> },       // read from it
+       Written { remote: RemoteKey, transfer: Option<u32> },
+       Closed { remote: RemoteKey },
+       Tick(Duration),                                    // the time now
+   }
+   pub enum NetOut<S: Session> {
+       Dial { remote: RemoteKey, to: Dial },    // a Unix socket path or a TCP address
+       Write { remote: RemoteKey, bytes: Vec<u8>, transfer: Option<u32> },
+       Close { remote: RemoteKey },
+       WakeAt(Duration),                        // give Tick no later than this
+       Event(S::Event),
+   }
+   ```
+
+   `RemoteKey` names the local socket, a paired remote, or a pairing or
+   probe attempt. The Noise link, the pairing request and the reconnect
+   handshake go through libhardline-core's sans-IO `Connection` and
+   pairing machines, so `Net` passes raw bytes in and out. Everything in
+   today's `net.rs` that is not I/O is the machine's: backoff, probes,
+   the pairing window, revokes, the remotes list, routing (`Route`,
+   `refuse_inactive`, the kept inputs of decision 12 as amended) and the
+   per-link `Session`s. The stores stay synchronous traits handed to
+   `Net`, as libhardline's vaults are: `KeyStore`, and `RemoteStore`'s
+   small redb files.
+2. **`Session`, `Route` and `NetInput`/`NetEvent`** are as decision 12
+   gives them, with the trait's methods taking the time from `Net`.
+   `Client` is no longer part of the core: see item 3.
+3. **Async traits and a driver.** `libflankr::drive(net, runtime).await`
+   runs the machine over a runtime-neutral trait, written with native
+   `async fn` in traits (no `async-trait` crate):
+
+   ```rust
+   pub trait Runtime {
+       type Stream: Stream;
+       async fn dial(&self, to: &Dial) -> std::io::Result<Self::Stream>;
+       async fn sleep_until(&self, at: Duration);
+       fn now(&self) -> Duration;
+   }
+   pub trait Stream {
+       async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+       async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+   }
+   ```
+
+   An app with its own event loop can feed `Net` itself instead.
+   Features, none by default (the machine, `Session`, `Core` and the
+   traits build without a runtime):
+   - `tokio`: a `Runtime` on tokio's TCP, Unix sockets and timers;
+   - `async-io`: a `Runtime` on `async-net` and `async-io`, for smol
+     or async-std apps;
+   - `thread`: `Client<S>`, a dedicated thread running a current-thread
+     tokio runtime, with `spawn`, `spawn_tapped`, `send`, `poll`,
+     `wait_timeout`, `link_bytes` and `terminals` as decision 12 gave
+     them; it enables `tokio`. `ClientConfig` and the device-name and
+     socket-path defaults are under it.
+4. **The companion** depends on libflankr with `thread`. `Companion`
+   wraps `Client<State>` with the same public methods, as decision 13
+   said; `State::route` and `refuse_inactive` are as there.
+5. **Steps.**
+   - **7. The machine.** Items 1 and 2. **Done when:** libflankr tests
+     drive `Net` with no runtime, through scripted `NetIn`s and a memory
+     key store, through pairing (words and device code), reconnecting
+     with backoff, a ping timeout, switching remotes and each `Route`.
+   - **8. The drivers.** Item 3 and 4. **Done when:**
+     `tests/connection.rs`, `tests/link.rs` and `tests/terminal.rs` pass
+     unchanged against `Companion` on `thread`; a libflankr test runs
+     the same pairing and reconnect through `drive` on both `tokio` and
+     `async-io`; and `examples/text.rs` pairs with and talks to a local
+     daemon as before.
+   - **9. The example and libflankr 0.1.0,** as the old step 8, with
+     `examples/agents.rs` on the `tokio` runtime through `drive`.
+   - **10. flankr-companion 0.8.17 and the app,** as the old step 9.
