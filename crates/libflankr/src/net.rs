@@ -46,8 +46,16 @@
 //! ([`Net::link_bytes`]): a socket line with its newline, a link message's
 //! plaintext without the Noise framing; `hello` in the handshake is not.
 //!
-//! Built in rounds (step 7). Pairing and the revoke probe come in the
-//! next: until then a remote that is not in use is removed here only.
+//! **Beside the links** ([`RemoteKey::Attempt`]): pairing, as a pairing
+//! request over `NK` or the device-code fallback's probe; the check of a
+//! listed remote's new addresses; and the revoke probe, which asks a
+//! remote that is not in use to forget this phone before it is removed
+//! here. Each is a sub-machine on libhardline's sans-IO `PairRequest` or
+//! [`Connection`], with its timeouts through [`NetOut::WakeAt`].
+
+mod pair;
+
+pub use pair::{CHECK_TIMEOUT, PAIRING_RETRY, PAIRING_WINDOW, RESULT_GRACE, REVOKE_TIMEOUT};
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -591,6 +599,8 @@ pub struct Net<S: Session> {
     out: Vec<NetOut<S>>,
     /// The bytes over the connections so far.
     bytes: u64,
+    /// Pairing, the address checks and the revoke probes.
+    attempts: pair::Attempts,
 }
 
 impl<S: Session> Net<S> {
@@ -616,6 +626,7 @@ impl<S: Session> Net<S> {
             next_tick: Duration::ZERO,
             out: Vec::new(),
             bytes: 0,
+            attempts: pair::Attempts::default(),
         }
     }
 
@@ -650,12 +661,27 @@ impl<S: Session> Net<S> {
                 self.now = self.now.max(now);
                 self.unix = unix;
                 self.timeouts();
+                self.attempt_timeouts();
                 // As an interval that is delayed when it falls behind.
                 if self.now >= self.next_tick {
                     self.next_tick = self.now + TICK;
                     self.tick_all();
                 }
             }
+            NetIn::Dialed {
+                remote: RemoteKey::Attempt(token),
+            } => self.attempt_in(token, pair::AttemptIn::Dialed(Ok(()))),
+            NetIn::DialFailed {
+                remote: RemoteKey::Attempt(token),
+                error,
+            } => self.attempt_in(token, pair::AttemptIn::Dialed(Err(error))),
+            NetIn::Bytes {
+                remote: RemoteKey::Attempt(token),
+                bytes,
+            } => self.attempt_in(token, pair::AttemptIn::Bytes(bytes)),
+            NetIn::Closed {
+                remote: RemoteKey::Attempt(token),
+            } => self.attempt_in(token, pair::AttemptIn::Closed),
             NetIn::Dialed { remote } => {
                 if let Some(key) = LinkKey::of(remote) {
                     self.dialed(key, Ok(()));
@@ -709,6 +735,7 @@ impl<S: Session> Net<S> {
                 LinkConn::Linking { deadline, .. } => Some(*deadline),
                 _ => None,
             })
+            .chain(self.attempts.next())
             .fold(self.next_tick, Duration::min);
         self.out.push(NetOut::WakeAt(wake));
         std::mem::take(&mut self.out)
@@ -1132,12 +1159,14 @@ impl<S: Session> Net<S> {
     /// goes over its link ([`Session::remove`]).
     fn net_input(&mut self, input: NetInput) {
         let remove = match input {
-            // Pairing is round 3's (the plan's step 7).
-            NetInput::Pair(_) => {
-                log::warn!("pairing: not yet in the sans-IO machine");
+            NetInput::Pair(text) => {
+                self.pair(&text);
                 None
             }
-            NetInput::CancelPairing => None,
+            NetInput::CancelPairing => {
+                self.cancel_pairing();
+                None
+            }
             NetInput::Unpair => match self.remotes.active {
                 Some(id) => self.remove(id),
                 None => {
@@ -1232,6 +1261,10 @@ impl<S: Session> Net<S> {
             return None;
         }
         self.removing.push(id);
+        if self.pairing(id) {
+            self.end_probe("its remote is being removed");
+        }
+        self.end_check(id);
         if self.remotes.active == Some(id) {
             log::info!("remotes: removing {} (in use)", record.name);
             return Some(id);
@@ -1240,10 +1273,7 @@ impl<S: Session> Net<S> {
             "remotes: removing {}; asking it to forget this phone",
             record.name
         );
-        // The revoke probe is round 3's (the plan's step 7): until then
-        // it is removed here only, as when this phone has no key for it.
-        // It ends after what this input gave, as a probe's end does.
-        self.revoked.push_back((id, false));
+        self.revoke(&record);
         None
     }
 
@@ -1975,8 +2005,12 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use libflankr_proto::link::{MODE_RECONNECT, StaticKeypair, generate_keypair};
+    use libflankr_proto::link::{
+        self as link, MODE_RECONNECT, PairAck, PairRefusal, PairResult, StaticKeypair,
+        generate_keypair,
+    };
     use libflankr_proto::{Id, Request, Response};
+    use libhardline::{PairEvent, PairOutput, PairSession};
     use serde_json::json;
 
     use super::*;
@@ -2213,8 +2247,11 @@ mod tests {
     #[derive(Default)]
     struct Keys {
         remotes: Arc<Mutex<Remotes>>,
-        keys: HashMap<String, Arc<dyn StaticKey>>,
+        keys: Held,
     }
+
+    /// The phone's keys, by name.
+    type Held = Arc<Mutex<HashMap<String, Arc<dyn StaticKey>>>>;
 
     impl KeyStore for Keys {
         fn remotes(&mut self) -> Result<Remotes, String> {
@@ -2227,14 +2264,20 @@ mod tests {
         }
 
         fn static_key(&mut self, name: &str) -> Result<Option<Arc<dyn StaticKey>>, String> {
-            Ok(self.keys.get(name).cloned())
+            Ok(self.keys.lock().unwrap().get(name).cloned())
         }
 
-        fn generate_static_key(&mut self, _: &str) -> Result<Arc<dyn StaticKey>, String> {
-            Err("no keys here".into())
+        fn generate_static_key(&mut self, name: &str) -> Result<Arc<dyn StaticKey>, String> {
+            let key: Arc<dyn StaticKey> = Arc::new(generate_keypair().unwrap());
+            self.keys
+                .lock()
+                .unwrap()
+                .insert(name.to_string(), Arc::clone(&key));
+            Ok(key)
         }
 
-        fn delete_static_key(&mut self, _: &str) -> Result<(), String> {
+        fn delete_static_key(&mut self, name: &str) -> Result<(), String> {
+            self.keys.lock().unwrap().remove(name);
             Ok(())
         }
     }
@@ -2249,6 +2292,7 @@ mod tests {
         stored: Arc<Mutex<Remotes>>,
         a: RemoteId,
         b: RemoteId,
+        held: Held,
         /// The routing tests' rigs: their connections are left out of the
         /// log and events.
         quiet: bool,
@@ -2278,9 +2322,10 @@ mod tests {
         remotes.list = list;
         remotes.active = remotes.list.first().map(|r| r.id);
         let stored = Arc::new(Mutex::new(remotes));
+        let held: Held = Arc::new(Mutex::new(keys));
         let keys = Keys {
             remotes: Arc::clone(&stored),
-            keys,
+            keys: Arc::clone(&held),
         };
         let log = Shared::default();
         let config = NetConfig {
@@ -2302,6 +2347,7 @@ mod tests {
             stored,
             a,
             b,
+            held,
             quiet: false,
         };
         (rig, out)
@@ -3008,5 +3054,522 @@ mod tests {
         let out = rig.input(In::Reconnect);
         assert_eq!(dials(&out), [(remote, Dial::Tcp("10.0.0.1:7347".into()))]);
         assert_eq!(rig.log(), ["1 Reconnect", "1 connected"]);
+    }
+
+    // --- Beside the links (round 3) ----------------------------------------
+
+    const A1: &str = "10.0.0.1:7347";
+    const A2: &str = "10.0.0.2:7347";
+
+    fn attempt() -> RemoteKey {
+        RemoteKey::Attempt(1)
+    }
+
+    fn net_events(out: &[NetOut<Test>]) -> Vec<NetEvent> {
+        out.iter()
+            .filter_map(|o| match o {
+                NetOut::Event(Ev::Net(e)) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn failed(out: &[NetOut<Test>]) -> Vec<String> {
+        net_events(out)
+            .into_iter()
+            .filter_map(|e| match e {
+                NetEvent::PairFailed(why) => Some(why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn words_shown(out: &[NetOut<Test>]) -> NetEvent {
+        net_events(out)
+            .into_iter()
+            .find(|e| matches!(e, NetEvent::PairingWords { .. }))
+            .expect("no PairingWords")
+    }
+
+    fn closed(out: &[NetOut<Test>], remote: RemoteKey) -> bool {
+        out.iter()
+            .any(|o| matches!(o, NetOut::Close { remote: r } if *r == remote))
+    }
+
+    /// A pairing link for `server` at [`A1`] and [`A2`].
+    fn link_text(server: &StaticKeypair, offer: Option<[u8; 16]>) -> String {
+        libflankr_proto::link::PairingPayload {
+            server_key: server.public,
+            addresses: vec![A1.into(), A2.into()],
+            offer,
+        }
+        .encode()
+        .unwrap()
+    }
+
+    /// The daemon's side of a pairing request.
+    struct PairDaemon {
+        session: PairSession,
+    }
+
+    impl PairDaemon {
+        /// Reads the request (after the mode byte); gives the device's key.
+        fn read(server: StaticKeypair, request: &[u8]) -> (PairDaemon, [u8; 32]) {
+            let mut session = PairSession::new(&FLANKR_PROFILE, server).unwrap();
+            session.handle_input(&request[1..]).unwrap();
+            let mut daemon = PairDaemon { session };
+            let key = daemon
+                .outputs()
+                .into_iter()
+                .find_map(|o| match o {
+                    PairOutput::Event(PairEvent::Request { key, .. }) => Some(key),
+                    _ => None,
+                })
+                .expect("no request");
+            (daemon, key)
+        }
+
+        fn outputs(&mut self) -> Vec<PairOutput> {
+            std::iter::from_fn(|| self.session.poll_output()).collect()
+        }
+
+        fn bytes(&mut self) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for o in self.outputs() {
+                if let PairOutput::Transmit(b) = o {
+                    bytes.extend(b);
+                }
+            }
+            bytes
+        }
+
+        fn ack(&mut self, ack: PairAck) -> Vec<u8> {
+            self.session.ack(ack).unwrap();
+            self.bytes()
+        }
+
+        fn result(&mut self, result: PairResult) -> Vec<u8> {
+            self.session.result(result).unwrap();
+            self.bytes()
+        }
+    }
+
+    const OFFER: [u8; 16] = [7; 16];
+
+    /// A pairing request sent and read by the daemon at [`A1`].
+    fn requested() -> (Rig, PairDaemon, [u8; 32], StaticKeypair) {
+        let server = generate_keypair().unwrap();
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        let out = rig.input(In::Net(NetInput::Pair(link_text(&server, Some(OFFER)))));
+        assert_eq!(dials(&out), [(attempt(), Dial::Tcp(A1.into()))]);
+        let request = one(&rig.give(NetIn::Dialed { remote: attempt() }));
+        let copy = StaticKeypair {
+            private: server.private,
+            public: server.public,
+        };
+        let (daemon, device) = PairDaemon::read(server, &request);
+        (rig, daemon, device, copy)
+    }
+
+    #[test]
+    fn pairing_shows_the_words_and_adds_the_remote_once_it_is_confirmed() {
+        let server = generate_keypair().unwrap();
+        let public = server.public;
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        let out = rig.input(In::Net(NetInput::Pair(link_text(&server, Some(OFFER)))));
+        assert_eq!(dials(&out), [(attempt(), Dial::Tcp(A1.into()))]);
+        // The first is not reached: the second.
+        let out = rig.give(NetIn::DialFailed {
+            remote: attempt(),
+            error: "refused".into(),
+        });
+        assert_eq!(dials(&out), [(attempt(), Dial::Tcp(A2.into()))]);
+        let request = one(&rig.give(NetIn::Dialed { remote: attempt() }));
+        let (mut daemon, device) = PairDaemon::read(server, &request);
+        let bytes = daemon.ack(PairAck::Accepted {
+            expires_in_secs: 300,
+        });
+        let out = rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        assert_eq!(
+            words_shown(&out),
+            NetEvent::PairingWords {
+                server: "10.0.0.1".into(),
+                address: A2.into(),
+                words: Some(link::pairing_words_text(&public, &OFFER, &device)),
+                fingerprint: link::fingerprint_words_text(&public),
+                fingerprint_hex: crate::keys::fingerprint_hex(&public),
+                expires_in_secs: Some(300),
+                fallback: None,
+            }
+        );
+        // The same link again shows them again.
+        let out = rig.input(In::Net(NetInput::Pair(link_text(
+            &StaticKeypair {
+                private: [0; 32],
+                public,
+            },
+            Some(OFFER),
+        ))));
+        assert!(dials(&out).is_empty());
+        assert!(matches!(words_shown(&out), NetEvent::PairingWords { .. }));
+        // Confirmed on the daemon: listed, in use, and its link dials.
+        let bytes = daemon.result(PairResult::Added);
+        let out = rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        let id = RemoteId::of(&public);
+        assert!(net_events(&out).contains(&NetEvent::Paired {
+            name: "test".into()
+        }));
+        assert!(closed(&out, attempt()));
+        assert!(closed(&out, RemoteKey::Local));
+        assert_eq!(dials(&out), [(RemoteKey::Remote(id), Dial::Tcp(A1.into()))]);
+        let stored = rig.stored.lock().unwrap().clone();
+        assert_eq!(stored.active, Some(id));
+        assert_eq!(stored.list[0].paired_at, Some(1_000));
+        // The key made for it is kept.
+        let held = rig.held.lock().unwrap();
+        assert!(held.contains_key(&stored.list[0].key_name));
+    }
+
+    #[test]
+    fn a_refused_or_unanswered_request_ends_with_the_old_words_and_its_key_deleted() {
+        let (mut rig, mut daemon, _, _) = requested();
+        let bytes = daemon.ack(PairAck::Refused(PairRefusal::WrongOffer));
+        let out = rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        assert_eq!(
+            failed(&out),
+            [
+                "10.0.0.1 refused the request: the link is not from its current flankr pair \
+              run; run flankr pair again"
+            ]
+        );
+        assert!(rig.held.lock().unwrap().is_empty());
+        // Held, then no answer within the offer's time and the grace.
+        let (mut rig, mut daemon, _, _) = requested();
+        let bytes = daemon.ack(PairAck::Accepted { expires_in_secs: 5 });
+        rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        assert!(failed(&rig.at(secs(14))).is_empty());
+        let out = rig.at(secs(15));
+        assert_eq!(
+            failed(&out),
+            ["10.0.0.1 did not answer in time; run flankr pair again"]
+        );
+        assert!(closed(&out, attempt()));
+        assert!(rig.held.lock().unwrap().is_empty());
+        // Not confirmed on the daemon.
+        let (mut rig, mut daemon, _, _) = requested();
+        let mut bytes = daemon.ack(PairAck::Accepted {
+            expires_in_secs: 300,
+        });
+        bytes.extend(daemon.result(PairResult::Refused));
+        let out = rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        assert_eq!(
+            failed(&out),
+            ["not confirmed on 10.0.0.1: nothing was added"]
+        );
+        // The connection closed before the answer.
+        let (mut rig3, mut daemon3, _, _) = requested();
+        let bytes = daemon3.ack(PairAck::Accepted {
+            expires_in_secs: 300,
+        });
+        rig3.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        let out = rig3.give(NetIn::Closed { remote: attempt() });
+        assert_eq!(
+            failed(&out),
+            ["10.0.0.1 closed the connection before the pairing was confirmed"]
+        );
+    }
+
+    #[test]
+    fn a_request_no_daemon_answers_falls_back_to_the_device_code_only_if_tcp_opened() {
+        // Nothing reached: unreachable, no device code.
+        let server = generate_keypair().unwrap();
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        rig.input(In::Net(NetInput::Pair(link_text(&server, Some(OFFER)))));
+        for _ in 0..2 {
+            let out = rig.give(NetIn::DialFailed {
+                remote: attempt(),
+                error: "refused".into(),
+            });
+            if let Some(NetEvent::PairUnreachable { server, addresses }) =
+                net_events(&out).into_iter().next()
+            {
+                assert_eq!(server, "10.0.0.1");
+                assert_eq!(addresses, [A1, A2]);
+                assert!(rig.held.lock().unwrap().is_empty());
+                break;
+            }
+        }
+        // Opened, then closed with no answer (not taking requests): the
+        // device code.
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        rig.input(In::Net(NetInput::Pair(link_text(&server, Some(OFFER)))));
+        rig.give(NetIn::Dialed { remote: attempt() });
+        rig.give(NetIn::Closed { remote: attempt() });
+        rig.give(NetIn::Dialed { remote: attempt() });
+        let out = rig.give(NetIn::Closed { remote: attempt() });
+        let NetEvent::PairingWords {
+            words,
+            expires_in_secs,
+            fallback: Some(fallback),
+            address,
+            ..
+        } = words_shown(&out)
+        else {
+            panic!("no fallback");
+        };
+        assert!(fallback.code.starts_with("flankrkey1"));
+        assert!(!fallback.replace);
+        assert!(words.is_some());
+        assert_eq!((address.as_str(), expires_in_secs), (A1, None));
+        assert_eq!(dials(&out), [(attempt(), Dial::Tcp(A1.into()))]);
+    }
+
+    #[test]
+    fn the_device_code_probe_tries_every_two_seconds_until_its_hello_is_answered() {
+        let server = generate_keypair().unwrap();
+        let public = server.public;
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        // A link with no offer: the device code at once.
+        let out = rig.input(In::Net(NetInput::Pair(link_text(&server, None))));
+        let NetEvent::PairingWords {
+            words, fallback, ..
+        } = words_shown(&out)
+        else {
+            unreachable!()
+        };
+        assert_eq!(words, None);
+        assert!(fallback.is_some());
+        // The daemon does not know the key yet.
+        for _ in 0..2 {
+            rig.give(NetIn::DialFailed {
+                remote: attempt(),
+                error: "refused".into(),
+            });
+        }
+        assert!(dials(&rig.at(Duration::from_millis(1_999))).is_empty());
+        let out = rig.at(secs(2));
+        assert_eq!(dials(&out), [(attempt(), Dial::Tcp(A1.into()))]);
+        let handshake = one(&rig.give(NetIn::Dialed { remote: attempt() }));
+        let (mut daemon, reply, hello) = Daemon::accept(server, &handshake);
+        let hello: Request = serde_json::from_slice(&hello).unwrap();
+        assert_eq!(hello.method, "hello");
+        assert_eq!(hello.params["client"], "test");
+        rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes: reply,
+        });
+        let answer = Response::ok(Id::Number(1), json!({}));
+        let bytes = daemon.send(KIND_JSON, &serde_json::to_vec(&answer).unwrap());
+        let out = rig.give(NetIn::Bytes {
+            remote: attempt(),
+            bytes,
+        });
+        assert!(net_events(&out).contains(&NetEvent::Paired {
+            name: "test".into()
+        }));
+        assert_eq!(
+            rig.stored.lock().unwrap().active,
+            Some(RemoteId::of(&public))
+        );
+    }
+
+    #[test]
+    fn the_device_code_probe_gives_up_when_its_window_ends() {
+        let server = generate_keypair().unwrap();
+        let (mut rig, _) = setup(Vec::new(), HashMap::new());
+        rig.input(In::Net(NetInput::Pair(link_text(&server, None))));
+        for _ in 0..2 {
+            rig.give(NetIn::DialFailed {
+                remote: attempt(),
+                error: "refused".into(),
+            });
+        }
+        // Past the window: one more try, then the end.
+        rig.at(secs(600));
+        for _ in 0..2 {
+            let out = rig.give(NetIn::DialFailed {
+                remote: attempt(),
+                error: "refused".into(),
+            });
+            if !failed(&out).is_empty() {
+                assert_eq!(
+                    failed(&out),
+                    ["10.0.0.1 did not accept this phone's code in time; pair again"]
+                );
+                assert!(rig.held.lock().unwrap().is_empty());
+                return;
+            }
+        }
+        panic!("it did not give up");
+    }
+
+    #[test]
+    fn cancelling_ends_the_pairing_and_deletes_its_key() {
+        let (mut rig, _, _, _) = requested();
+        assert_eq!(rig.held.lock().unwrap().len(), 1);
+        let out = rig.input(In::Net(NetInput::CancelPairing));
+        assert!(closed(&out, attempt()));
+        assert!(rig.held.lock().unwrap().is_empty());
+        // What comes of it after is nothing.
+        let out = rig.give(NetIn::Closed { remote: attempt() });
+        assert!(net_events(&out).is_empty());
+    }
+
+    #[test]
+    fn a_link_for_a_listed_remote_checks_its_new_addresses_before_saving_them() {
+        let (mut rig, _, server, _) = link_rig();
+        let id = rig.a;
+        let new = |key: [u8; 32]| {
+            libflankr_proto::link::PairingPayload {
+                server_key: key,
+                addresses: vec!["10.0.0.3:7347".into()],
+                offer: Some(OFFER),
+            }
+            .encode()
+            .unwrap()
+        };
+        let check = RemoteKey::Attempt(1);
+        let out = rig.input(In::Net(NetInput::Pair(new(server.public))));
+        assert_eq!(dials(&out), [(check, Dial::Tcp("10.0.0.3:7347".into()))]);
+        let handshake = one(&rig.give(NetIn::Dialed { remote: check }));
+        let (mut daemon, reply, _) = Daemon::accept(server, &handshake);
+        rig.give(NetIn::Bytes {
+            remote: check,
+            bytes: reply,
+        });
+        let answer = Response::ok(Id::Number(1), json!({}));
+        let bytes = daemon.send(KIND_JSON, &serde_json::to_vec(&answer).unwrap());
+        let out = rig.give(NetIn::Bytes {
+            remote: check,
+            bytes,
+        });
+        assert!(net_events(&out).contains(&NetEvent::RemoteUpdated {
+            id,
+            name: "10.0.0.3".into()
+        }));
+        assert_eq!(
+            rig.stored.lock().unwrap().list[0].addresses,
+            ["10.0.0.3:7347"]
+        );
+        // Not reached: unchanged, in the old words.
+        let (mut rig, _, server, _) = link_rig();
+        rig.input(In::Net(NetInput::Pair(new(server.public))));
+        assert!(failed(&rig.at(HANDSHAKE_TIMEOUT - TICK)).is_empty());
+        let out = rig.at(HANDSHAKE_TIMEOUT);
+        assert_eq!(
+            failed(&out),
+            [
+                "m1 was not reached at the addresses in the link, so its addresses are \
+              unchanged"
+            ]
+        );
+        assert_eq!(rig.stored.lock().unwrap().list[0].addresses, [A1, A2]);
+    }
+
+    /// Two remotes, the second not in use and with this phone's key.
+    fn revoke_rig() -> (Rig, StaticKeypair) {
+        let server = generate_keypair().unwrap();
+        let phone = generate_keypair().unwrap();
+        let second = ServerRecord::new("m2", server.public, vec![A2.into()]);
+        let mut keys: HashMap<String, Arc<dyn StaticKey>> = HashMap::new();
+        keys.insert(second.key_name.clone(), Arc::new(phone));
+        let (rig, _) = setup(vec![record(1), second], keys);
+        (rig, server)
+    }
+
+    #[test]
+    fn a_remote_not_in_use_is_asked_to_forget_this_phone_before_it_goes() {
+        let (mut rig, server) = revoke_rig();
+        let b = rig.b;
+        let revoke = RemoteKey::Attempt(1);
+        let out = rig.input(In::Net(NetInput::RemoveRemote(b)));
+        assert_eq!(dials(&out), [(revoke, Dial::Tcp(A2.into()))]);
+        assert!(net_events(&out).is_empty());
+        let handshake = one(&rig.give(NetIn::Dialed { remote: revoke }));
+        let (mut daemon, reply, _) = Daemon::accept(server, &handshake);
+        rig.give(NetIn::Bytes {
+            remote: revoke,
+            bytes: reply,
+        });
+        // `hello` answered: `link.unpair`.
+        let answer = Response::ok(Id::Number(1), json!({}));
+        let bytes = daemon.send(KIND_JSON, &serde_json::to_vec(&answer).unwrap());
+        let out = rig.give(NetIn::Bytes {
+            remote: revoke,
+            bytes,
+        });
+        let unpair = one(&out);
+        let [(_, request)] = &daemon.read(&unpair)[..] else {
+            panic!("one message");
+        };
+        let request: Request = serde_json::from_slice(request).unwrap();
+        assert_eq!(request.method, "link.unpair");
+        assert_eq!(request.id, Id::Number(2));
+        let answer = Response::ok(Id::Number(2), json!({}));
+        let bytes = daemon.send(KIND_JSON, &serde_json::to_vec(&answer).unwrap());
+        let out = rig.give(NetIn::Bytes {
+            remote: revoke,
+            bytes,
+        });
+        assert!(net_events(&out).contains(&NetEvent::RemoteRemoved {
+            id: b,
+            name: "m2".into(),
+            daemon: true
+        }));
+        assert!(closed(&out, revoke));
+        assert_eq!(rig.stored.lock().unwrap().list.len(), 1);
+        // Not reached in time: removed here only.
+        let (mut rig, _) = revoke_rig();
+        let b = rig.b;
+        rig.input(In::Net(NetInput::RemoveRemote(b)));
+        let removed = |out: &[NetOut<Test>]| {
+            net_events(out)
+                .into_iter()
+                .any(|e| matches!(e, NetEvent::RemoteRemoved { .. }))
+        };
+        assert!(!removed(&rig.at(HANDSHAKE_TIMEOUT - TICK)));
+        let out = rig.at(HANDSHAKE_TIMEOUT);
+        assert!(net_events(&out).contains(&NetEvent::RemoteRemoved {
+            id: b,
+            name: "m2".into(),
+            daemon: false
+        }));
+        // Open late and never answered: the whole of it is bounded.
+        let (mut rig, server) = revoke_rig();
+        let b = rig.b;
+        rig.input(In::Net(NetInput::RemoveRemote(b)));
+        let handshake = one(&rig.give(NetIn::Dialed { remote: revoke }));
+        let (_daemon, reply, _) = Daemon::accept(server, &handshake);
+        rig.at(secs(9));
+        rig.give(NetIn::Bytes {
+            remote: revoke,
+            bytes: reply,
+        });
+        assert!(!removed(&rig.at(REVOKE_TIMEOUT - TICK)));
+        let out = rig.at(REVOKE_TIMEOUT);
+        assert!(net_events(&out).contains(&NetEvent::RemoteRemoved {
+            id: b,
+            name: "m2".into(),
+            daemon: false
+        }));
+        assert!(closed(&out, revoke));
     }
 }
