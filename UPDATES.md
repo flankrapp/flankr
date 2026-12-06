@@ -432,3 +432,13 @@ These changes came before the program had version numbers.
 - The QR code `flankr pair` prints no longer has a light line through every
   row on terminals that add line spacing, such as Terminal.app, which kept
   the phone from finding it. This corrects 0.12.3.
+
+## 0.12.5 — 2026-12-06
+
+**Changed**
+- The pairing code `flankr pair` prints in the terminal now has a striped
+  border, with a blank line above and below it, that will help the phone
+  read it from an angle once the app looks for it; until then the way the
+  phone reads it is unchanged. The white margin inside the border is
+  narrower, so the code and its border are two columns narrower than the
+  code was, and as tall apart from the two blank lines.

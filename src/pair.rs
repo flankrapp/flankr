@@ -87,7 +87,9 @@ pub struct Shown {
     /// The PNG of the URL's QR code.
     pub png: Vec<u8>,
     /// The terminal rendering of the URL's QR code: black on white in
-    /// colours of its own, every line reset at its end.
+    /// colours of its own, every line reset at its end, inside the striped
+    /// calibration border a camera reads the terminal's grid by, with an
+    /// empty line above and below.
     pub terminal: String,
     /// Whether some address can be reached from another machine.
     pub remote: bool,
@@ -105,8 +107,11 @@ impl Shown {
         let png = qr.png(qrcodeurl::Png::default());
         // Black on white in colours of its own: the phone's decoder finds
         // only dark-on-light codes, and a dark theme would invert one drawn
-        // in the terminal's foreground.
-        let terminal = qr.terminal_black_on_white();
+        // in the terminal's foreground. The border is the calibration
+        // border of libtextcode's QR reader extraction plan, which programs
+        // drawing a terminal code for a camera draw (its 2026-12-06 16:05
+        // EST amendment).
+        let terminal = qr.terminal_bordered();
         Ok(Shown {
             url,
             png,
@@ -612,11 +617,16 @@ mod tests {
         assert!(shown.remote);
         assert_eq!(shown.png, qr.png(qrcodeurl::Png::default()));
         // The code is drawn in its own colours on every line, so a dark
-        // theme does not invert it; qrcodeurl's tests read it back.
-        assert_eq!(shown.terminal, qr.terminal_black_on_white());
-        let lines: Vec<&str> = shown.terminal.lines().collect();
-        assert_eq!(lines.len(), (qr.modules() + 8).div_ceil(2));
-        for line in lines {
+        // theme does not invert it, inside the calibration border: a
+        // 2-module quiet zone, a ruler column each side, a tick row above
+        // and below and an empty line beyond each. qrcodeurl's tests read
+        // it back and check it against the reference drawing.
+        assert_eq!(shown.terminal, qr.terminal_bordered());
+        let lines: Vec<&str> = shown.terminal.split('\n').collect();
+        let rows = (qr.modules() + 4).div_ceil(2);
+        assert_eq!(lines.len(), rows + 4);
+        assert!(lines[0].is_empty() && lines[rows + 3].is_empty());
+        for line in &lines[1..rows + 3] {
             assert!(line.starts_with("\x1b[30;107m"), "{line:?}");
             assert!(line.ends_with("\x1b[0m"), "{line:?}");
         }
