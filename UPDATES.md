@@ -417,3 +417,11 @@ These changes came before the program had version numbers.
 - When flankr rewrites `auth.toml` (re-pairing a device with `--replace`, or
   unpairing one), keys you added to an entry by hand are now kept instead of
   dropped.
+
+## 0.12.3 — 2026-12-05
+
+**Fixed**
+- `flankr pair` now draws the QR code black on white in colours of its own,
+  so the phone can scan it on a dark-themed terminal too. This corrects
+  0.12.1, whose code came out light on dark, and could not be scanned, on a
+  terminal with a dark background.

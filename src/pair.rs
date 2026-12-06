@@ -86,7 +86,8 @@ pub struct Shown {
     pub url: String,
     /// The PNG of the URL's QR code.
     pub png: Vec<u8>,
-    /// The terminal rendering of the URL's QR code.
+    /// The terminal rendering of the URL's QR code: black on white in
+    /// colours of its own, every line reset at its end.
     pub terminal: String,
     /// Whether some address can be reached from another machine.
     pub remote: bool,
@@ -102,7 +103,10 @@ impl Shown {
         let url = payload.url().map_err(|e| e.to_string())?;
         let qr = qrcodeurl::Qr::new(&url).map_err(|e| format!("QR code: {e}"))?;
         let png = qr.png(qrcodeurl::Png::default());
-        let terminal = qr.terminal(qrcodeurl::Terminal::DarkOnLight);
+        // Black on white in colours of its own: the phone's decoder finds
+        // only dark-on-light codes, and a dark theme would invert one drawn
+        // in the terminal's foreground.
+        let terminal = qr.terminal_black_on_white();
         Ok(Shown {
             url,
             png,
@@ -607,10 +611,15 @@ mod tests {
         );
         assert!(shown.remote);
         assert_eq!(shown.png, qr.png(qrcodeurl::Png::default()));
-        assert_eq!(
-            shown.terminal,
-            qr.terminal(qrcodeurl::Terminal::DarkOnLight)
-        );
+        // The code is drawn in its own colours on every line, so a dark
+        // theme does not invert it; qrcodeurl's tests read it back.
+        assert_eq!(shown.terminal, qr.terminal_black_on_white());
+        let lines: Vec<&str> = shown.terminal.lines().collect();
+        assert_eq!(lines.len(), (qr.modules() + 8).div_ceil(2));
+        for line in lines {
+            assert!(line.starts_with("\x1b[30;107m"), "{line:?}");
+            assert!(line.ends_with("\x1b[0m"), "{line:?}");
+        }
         assert!(
             shown
                 .data_url()
