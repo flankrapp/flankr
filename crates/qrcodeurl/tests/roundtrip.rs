@@ -242,8 +242,19 @@ fn terminal_picture(
             cells
         })
         .collect();
-    let width = rows[0].len();
-    assert!(rows.iter().all(|r| r.len() == width));
+    // An empty line is the theme's background, as wide as the others.
+    let width = rows.iter().map(Vec::len).max().unwrap();
+    assert!(rows.iter().all(|r| r.len() == width || r.is_empty()));
+    let rows: Vec<Vec<(u8, u8, u8)>> = rows
+        .into_iter()
+        .map(|r| {
+            if r.is_empty() {
+                vec![(bg, bg, bg); width]
+            } else {
+                r
+            }
+        })
+        .collect();
     let cell = 2 * scale + gap;
     let (w, h) = (width * scale, rows.len() * cell);
     let mut luma = vec![0; w * h];
@@ -339,6 +350,149 @@ fn glyphs_in_one_colour_are_split_by_line_spacing() {
             None,
             "gap {gap}"
         );
+    }
+}
+
+/// A pairing-shaped URL on a reserved test host, `len` characters after
+/// the `#`.
+fn test_host_url(len: usize) -> String {
+    format!(
+        "flankr://pair.example.invalid:7347/pair#{}",
+        pairing_like(len)
+    )
+}
+
+/// The reference drawings, made by libtextcode's `examples/terminal.rs`
+/// (plan 20261205_01 there, its 2026-12-06 16:05 EST amendment) at level M,
+/// as `flankr pair` encodes, with `--border` for the `bordered_` files:
+/// its stdout, which `println!` ends with one `\n` more than the text.
+fn reference_drawings() -> Vec<(String, bool, &'static str)> {
+    vec![
+        (
+            test_host_url(184),
+            true,
+            include_str!("fixtures/bordered_m_184.txt"),
+        ),
+        (
+            test_host_url(136),
+            true,
+            include_str!("fixtures/bordered_m_136.txt"),
+        ),
+        (
+            "flankr://pair.example.invalid:7347/pair#border".to_string(),
+            true,
+            include_str!("fixtures/bordered_m_short.txt"),
+        ),
+        (
+            test_host_url(184),
+            false,
+            include_str!("fixtures/plain_m_184.txt"),
+        ),
+    ]
+}
+
+#[test]
+fn terminal_drawings_match_the_reference_byte_for_byte() {
+    for (text, bordered, reference) in reference_drawings() {
+        let qr = Qr::new(&text).unwrap();
+        let drawn = if bordered {
+            qr.terminal_bordered()
+        } else {
+            qr.terminal_black_on_white()
+        };
+        assert!(
+            format!("{drawn}\n") == reference,
+            "{} characters, bordered {bordered}",
+            text.len()
+        );
+    }
+}
+
+/// A line's cells, its SGR sequences taken out: (colours, character).
+fn cells_of(line: &str) -> Vec<(&str, char)> {
+    let mut cells = Vec::new();
+    let mut colours = "";
+    let mut rest = line;
+    while !rest.is_empty() {
+        if rest.starts_with('\x1b') {
+            let end = rest.find('m').unwrap() + 1;
+            colours = &rest[..end];
+            rest = &rest[end..];
+        } else {
+            let c = rest.chars().next().unwrap();
+            cells.push((colours, c));
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    cells
+}
+
+#[test]
+fn the_border_has_its_rulers_ticks_and_blank_lines() {
+    const BLACK: &str = "\x1b[97;40m";
+    const WHITE: &str = "\x1b[30;107m";
+    for text in [test_host_url(136), test_host_url(184), test_host_url(241)] {
+        let qr = Qr::new(&text).unwrap();
+        let drawn = qr.terminal_bordered();
+        let side = qr.modules() + 4;
+        let rows = side.div_ceil(2);
+        let lines: Vec<&str> = drawn.split('\n').collect();
+        assert_eq!(lines.len(), rows + 4);
+        assert!(lines[0].is_empty() && lines[rows + 3].is_empty());
+        for line in &lines[1..rows + 3] {
+            assert!(line.starts_with(WHITE), "{line:?}");
+            assert!(line.ends_with("\x1b[0m"), "{line:?}");
+        }
+        // The tick rows: side + 2 cells, black at the odd columns inside
+        // the rulers, so side / 2 black cells and a white one at each end.
+        for tick_row in [lines[1], lines[rows + 2]] {
+            let cells = cells_of(tick_row);
+            assert_eq!(cells.len(), side + 2);
+            for (x, &(colours, c)) in cells.iter().enumerate() {
+                let black = (1..=side).contains(&x) && x % 2 == 1;
+                assert_eq!(c, ' ', "tick {x}");
+                assert_eq!(colours == BLACK, black, "tick {x}");
+            }
+            let black = cells.iter().filter(|&&(s, _)| s == BLACK).count();
+            assert_eq!(black, side.div_ceil(2));
+        }
+        // The rulers: █ in the first row below the ticks, then ▀, black on
+        // white, rows of them on each side.
+        let (mut full, mut half) = (0, 0);
+        for (k, line) in lines[2..rows + 2].iter().enumerate() {
+            let cells = cells_of(line);
+            assert_eq!(cells.len(), side + 2);
+            let want = (WHITE, if k % 2 == 0 { '█' } else { '▀' });
+            assert_eq!(cells[0], want, "left ruler, row {k}");
+            assert_eq!(cells[side + 1], want, "right ruler, row {k}");
+            if k % 2 == 0 {
+                full += 1;
+            } else {
+                half += 1;
+            }
+            // The code's cells use only the glyphs of the unbordered one.
+            assert!(cells[1..=side].iter().all(|&(_, c)| c == ' ' || c == '▀'));
+        }
+        assert_eq!((full, half), (rows.div_ceil(2), rows / 2));
+    }
+}
+
+#[test]
+fn bordered_terminal_reads_back_in_its_own_colours() {
+    for text in [test_host_url(136), test_host_url(184), test_host_url(241)] {
+        let drawn = Qr::new(&text).unwrap().terminal_bordered();
+        for (fg, bg) in [(0, 255), (230, 30)] {
+            for scale in [2, 4, 8] {
+                for gap in [0, scale / 2, scale] {
+                    assert_eq!(
+                        read_picture(terminal_picture(&drawn, fg, bg, scale, gap)).as_deref(),
+                        Some(text.as_str()),
+                        "{} characters, theme {fg} on {bg}, scale {scale}, gap {gap}",
+                        text.len()
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -33,6 +33,28 @@ const WHITE_ON_BLACK: &str = "\x1b[97;40m";
 /// colours never carry past the code.
 const RESET: &str = "\x1b[0m";
 
+/// The quiet zone inside [`Qr::terminal_bordered`]'s border, in modules.
+const TERMINAL_BORDER_QUIET_ZONE: usize = 2;
+
+/// One terminal cell: the SGR sequence for its colours, and its character.
+type Cell = (&'static str, char);
+
+/// Joins `cells` into a line, setting the colours only where they change,
+/// and ends it with [`RESET`].
+fn sgr_line(cells: Vec<Cell>) -> String {
+    let mut line = String::new();
+    let mut colours = None;
+    for (sgr, c) in cells {
+        if colours != Some(sgr) {
+            line.push_str(sgr);
+            colours = Some(sgr);
+        }
+        line.push(c);
+    }
+    line.push_str(RESET);
+    line
+}
+
 /// The kitty graphics protocol's largest chunk of base64.
 const KITTY_CHUNK: usize = 4096;
 
@@ -237,7 +259,71 @@ impl Qr {
     /// with them and ends with a reset, and lines are joined by `\n`, with
     /// none after the last, as in [`Qr::terminal`].
     pub fn terminal_black_on_white(&self) -> String {
-        let quiet = TERMINAL_QUIET_ZONE as usize;
+        let lines: Vec<String> = self
+            .cell_rows(TERMINAL_QUIET_ZONE as usize)
+            .into_iter()
+            .map(sgr_line)
+            .collect();
+        lines.join("\n")
+    }
+
+    /// [`Qr::terminal_black_on_white`]'s cells inside a calibration border
+    /// that a camera-side reader can measure the terminal's grid by, with a
+    /// 2-module quiet zone inside it in place of the 4-module one:
+    ///
+    /// - a ruler column down each side, its text rows alternating a full
+    ///   block `█` and an upper half block `▀` in black on bright white,
+    ///   `█` first, so that a `█` row shows the line spacing the terminal
+    ///   adds and a `▀` row where it splits a cell into its two halves;
+    /// - a tick row above the code and one below, across the rulers too,
+    ///   its cells alternating black and white from black at the first
+    ///   column inside the left ruler (the rulers' own columns white);
+    /// - an empty line above the top tick row and below the bottom one.
+    ///
+    /// The code is `modules + 4 + 2` cells wide and
+    /// `ceil((modules + 4) / 2) + 4` lines tall, counting the empty ones.
+    /// Lines are joined by `\n`, so the text starts with `\n` and, its last
+    /// line being empty, ends with one; each other line starts with its
+    /// colours and ends with a reset, as in [`Qr::terminal_black_on_white`].
+    pub fn terminal_bordered(&self) -> String {
+        let quiet = TERMINAL_BORDER_QUIET_ZONE;
+        let side = self.modules() + 2 * quiet;
+        let ruler = |k: usize| -> Cell {
+            (BLACK_ON_WHITE, if k.is_multiple_of(2) { '█' } else { '▀' })
+        };
+        let ticks = || {
+            sgr_line(
+                (0..side + 2)
+                    .map(|x| {
+                        let black = (1..=side).contains(&x) && x % 2 == 1;
+                        (
+                            if black {
+                                WHITE_ON_BLACK
+                            } else {
+                                BLACK_ON_WHITE
+                            },
+                            ' ',
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let mut lines = vec![String::new(), ticks()];
+        for (k, row) in self.cell_rows(quiet).into_iter().enumerate() {
+            let mut cells = Vec::with_capacity(side + 2);
+            cells.push(ruler(k));
+            cells.extend(row);
+            cells.push(ruler(k));
+            lines.push(sgr_line(cells));
+        }
+        lines.push(ticks());
+        lines.push(String::new());
+        lines.join("\n")
+    }
+
+    /// The code's text rows with a quiet zone of `quiet` modules: each cell's
+    /// colours and character, two modules to a cell, top over bottom.
+    fn cell_rows(&self, quiet: usize) -> Vec<Vec<Cell>> {
         let modules = self.modules();
         let side = modules + 2 * quiet;
         let dark = |x: usize, y: usize| {
@@ -245,30 +331,25 @@ impl Qr {
                 (quiet..quiet + modules).contains(&x) && (quiet..quiet + modules).contains(&y);
             inside && self.code[(x - quiet, y - quiet)] == Color::Dark
         };
-        let mut lines = Vec::with_capacity(side.div_ceil(2));
-        for y in (0..side).step_by(2) {
-            let mut line = String::new();
-            let mut colours = None;
-            for x in 0..side {
-                let (top, bottom) = (dark(x, y), dark(x, y + 1));
-                let wanted = if bottom {
-                    WHITE_ON_BLACK
-                } else {
-                    BLACK_ON_WHITE
-                };
-                if colours != Some(wanted) {
-                    line.push_str(wanted);
-                    colours = Some(wanted);
-                }
-                // The foreground is black over a light bottom, white over a
-                // dark one: the half block is drawn only when the top module
-                // differs from the bottom.
-                line.push(if top == bottom { ' ' } else { '▀' });
-            }
-            line.push_str(RESET);
-            lines.push(line);
-        }
-        lines.join("\n")
+        (0..side)
+            .step_by(2)
+            .map(|y| {
+                (0..side)
+                    .map(|x| {
+                        let (top, bottom) = (dark(x, y), dark(x, y + 1));
+                        let colours = if bottom {
+                            WHITE_ON_BLACK
+                        } else {
+                            BLACK_ON_WHITE
+                        };
+                        // The foreground is black over a light bottom, white
+                        // over a dark one: the half block is drawn only when
+                        // the top module differs from the bottom.
+                        (colours, if top == bottom { ' ' } else { '▀' })
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// The escape sequence that shows the PNG at the cursor, then a newline.

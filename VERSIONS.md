@@ -1724,3 +1724,18 @@ Plan 20261205_01 (the libflankr extraction), step 10. A patch under the
 - **Added:** `impl libflankr::net::Session for client::State`.
 - `Companion` runs on libflankr's `Client<State>`, on its `net` thread as
   before; the direct dependencies on libhardline and tokio are gone.
+
+## qrcodeurl 0.1.3 — 2026-12-06 (the commit tagged `qrcodeurl-v0.1.3`)
+
+- **Added:** `Qr::terminal_bordered`, the cells of
+  `Qr::terminal_black_on_white` inside a calibration border that a
+  camera-side reader measures the terminal's grid by: a 2-module quiet
+  zone in place of the 4-module one; a ruler column down each side whose
+  text rows alternate `█` and `▀` in black on bright white, `█` first; a
+  tick row above and below alternating black and white cells from black
+  at the first column inside the rulers; and an empty line above and
+  below. Its text, with a newline after it, is byte for byte what
+  libtextcode's `examples/terminal.rs --border` prints, the reference
+  drawing of libtextcode's plan 20261205_01 (its 2026-12-06 16:05 EST
+  amendment).
+  `Qr::terminal_black_on_white` is unchanged.
