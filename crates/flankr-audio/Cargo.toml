@@ -1,6 +1,6 @@
 [package]
 name = "flankr-audio"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Audio for the companion front ends: libvoicexn speech in and out, joined to flankr-companion"
 license = "Apache-2.0"
@@ -17,9 +17,9 @@ log = "0.4"
 # `cpal`: the default input and output devices; the version voicexn-tty and
 # libmobile use.
 cpal = { version = "0.18.2", optional = true }
-# `morph`: libmorph 0.13.0 (tag v0.13.0, libmobile 0.5.8); the companion
+# `morph`: libmorph 0.13.1 (tag v0.13.1, libmobile 0.5.8); the companion
 # opts into terminal QR line-spacing compatibility for pairing codes.
-libmorph = { git = "https://github.com/tmzt/libmorph", rev = "1485b8b0339a5299454d591a9f39784904528e84", default-features = false, optional = true }
+libmorph = { git = "https://github.com/tmzt/libmorph", rev = "71108bcdef3643c1cdde0300bac296fcf212c390", default-features = false, optional = true }
 
 [features]
 default = []

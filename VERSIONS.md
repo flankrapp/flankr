@@ -1787,3 +1787,8 @@ The active specs and subagents plan, step 3. Additive, a patch under the
 - **Breaking** under Critical Rule 5.5: the public `morph` feature moves
   from libmorph 0.9.2 to 0.13.0 (and libmobile 0.5.2 to 0.5.8), a new
   incompatible libmorph minor version. Its own audio API is unchanged.
+
+## flankr-audio 0.5.1 — 2026-12-06 (the commit tagged `flankr-audio-v0.5.1`)
+
+- libmorph 0.13.0 → 0.13.1 (compatible) for the `morph` feature, with the
+  companion app; the public audio API is unchanged.
