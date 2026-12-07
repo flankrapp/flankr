@@ -405,3 +405,35 @@ proposal of items 1 to 4 below.
      waiting input is the dim line;
    - a new event or activity after the swipe makes the card active
      again.
+
+## Amendment — 2026-12-07 08:52 EST: a project is active when an agent in its folder is
+
+On the owner's instruction. With the app 0.8.13 the owner reported,
+verbatim: "still at top". A project was active only through its plan
+cards (decision 2.4 item 1), so a project whose busy agents are linked
+to no plan, and are listed under Not on a plan, stayed below the
+divider, and the projects whose only activity was an old waiting
+question were the only active ones and came first. The owner agreed,
+"yes", to the proposal written here.
+
+1. **Decision 2.4 item 1 (adds a condition).** A project is also active
+   when an agent whose working folder lies in the project's root,
+   whether linked to one of its plans or not, shells left out, was
+   active within three days: its last activity, as `newest_activity`
+   reads it (the 23:21 EST amendment, item 3), is no more than three
+   days before the present. The agent's own card stays where it is
+   (under Not on a plan when it is linked to no plan); only its
+   project's activity changes.
+2. **Nothing else changes.** Active projects are ordered newest activity
+   first (the 08:01 EST amendment, item 2, with the 08:04 EST
+   amendment's asked times), so a project with recent agents comes
+   before one whose only activity is an old waiting question; both stay
+   above the divider. Waiting inputs older than three days stay the dim
+   line (the 08:04 EST amendment, item 3). A swiped card (the 08:01 EST
+   amendment, item 3) does not make its project inactive while such an
+   agent keeps it active.
+3. **Done when (adds).** A test in the app's plan_list tests shows a
+   project with no active plan card and an agent in its folder active
+   within three days is active, and sorts before a project whose only
+   activity is a week-old waiting question; with that agent last active
+   four days ago, the project is inactive.
