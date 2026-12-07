@@ -5,7 +5,7 @@
 //! write that JSON. Every field is defaulted when absent, so a daemon that
 //! sends fewer still reads.
 
-use libflankr_proto::common::AgentInfo;
+use libflankr_proto::common::{AgentInfo, ChildInfo, Turn};
 use libflankr_proto::companion::PluginNotify;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -243,6 +243,30 @@ pub struct PolicyPlanGroup {
     /// 2.3 item 1). `None` from an older daemon, and read as oldest.
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Its first unanswered open questions, in order, at most 12
+    /// (docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md, 3.2 A;
+    /// the policy plugin 0.1.6). Empty from an older daemon, and when it
+    /// has none. Added in 0.8.20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<PlanQuestion>,
+}
+
+/// One unanswered open question of a plan, as the overview's plan row
+/// carries it (plan 20261206_03, 3.2 A). Added in 0.8.20.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanQuestion {
+    /// Its number in the plan's Open questions section.
+    #[serde(default)]
+    pub n: u32,
+    /// The bold words it opens with, when it has them.
+    #[serde(default)]
+    pub lead: Option<String>,
+    /// Its text without the lead, on one line, at most 240 characters.
+    #[serde(default)]
+    pub text: String,
+    /// Whether it carries a recommendation.
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 impl PolicyPlanGroup {
@@ -710,6 +734,226 @@ pub fn order_projects(projects: &[ProjectGroup], active: &[bool]) -> ProjectOrde
     let divider = (first_inactive > 0 && order.len() > first_inactive).then_some(first_inactive);
     order.extend((0..projects.len()).filter(|&i| projects[i].project.is_none()));
     ProjectOrder { order, divider }
+}
+
+// Specs in progress, their subagents and their change prompts
+// (docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md, 3.1 to
+// 3.4): pure, so the app's card sections and its tests read the same
+// rules. Added in 0.8.20.
+
+/// Seconds within which a plan's newest amendment makes it in progress
+/// (3.1 item 3).
+pub const SPEC_RECENT_SECS: f64 = 24.0 * 60.0 * 60.0;
+
+/// Whether a shown plan card is a spec in progress (3.1): `placement` is
+/// [`PlanPlacement::Shown`], its status base is Draft or In
+/// implementation, and it has a linked agent (by any `linked_by`), its
+/// `task` flag on, or an `updated_at` within [`SPEC_RECENT_SECS`] of `now`
+/// (seconds since 1970; a missing one does not count).
+pub fn spec_in_progress(p: &PolicyPlanGroup, placement: PlanPlacement, now: f64) -> bool {
+    placement == PlanPlacement::Shown
+        && matches!(p.status_base(), "Draft" | "In implementation")
+        && (!p.agents.is_empty()
+            || p.task
+            || p.updated_secs()
+                .is_some_and(|t| now - t <= SPEC_RECENT_SECS))
+}
+
+/// How long after it last wrote a subagent that is not working still
+/// shows among the live rows (3.3 item 2): ten minutes, in seconds.
+pub const SUBAGENT_RECENT_SECS: u64 = 600;
+
+/// The most finished subagent rows listed when their fold is open (3.3
+/// item 3).
+const SUBAGENT_FINISHED_MAX: usize = 8;
+
+/// Whether subagent `c` is still producing (3.3 item 1): the daemon's
+/// `working`; from an older daemon, which sends no `last_activity`, not
+/// `finished`.
+fn child_works(c: &ChildInfo) -> bool {
+    c.working || (c.last_activity.is_none() && !c.finished)
+}
+
+/// One row of a spec card's **Subagents** section (3.3 item 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRow {
+    /// The parent's pane.
+    pub pane_id: String,
+    pub child_id: String,
+    pub short: String,
+    /// From its `turn`: the line of `Working` or `Stopped`, `asks: ` and
+    /// the question of `Asking`; with no `turn`, its `description`.
+    pub doing: String,
+    /// For a live row `now − started`, for a finished one
+    /// `last_activity − started`, `0` when negative; `None` when `started`
+    /// is 0, or a finished row has no `last_activity`.
+    pub elapsed_secs: Option<u64>,
+    pub working: bool,
+}
+
+/// A spec card's subagents, sorted (3.3 items 1 to 3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentRows {
+    /// The working rows, newest `started` first, then the recent ones,
+    /// newest `last_activity` first.
+    pub live: Vec<SubagentRow>,
+    /// The finished rows, newest `last_activity` first, at most 8.
+    pub finished: Vec<SubagentRow>,
+    /// How many are finished in all.
+    pub finished_total: usize,
+}
+
+/// The rows of `g`'s linked agents' children at `now` (seconds since
+/// 1970, the app's clock), deduplicated by child id, the first parent
+/// kept (3.3).
+pub fn subagent_rows(g: &PlanGroup, now: f64) -> SubagentRows {
+    enum Class {
+        Working,
+        Recent,
+        Finished,
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut working: Vec<(SubagentRow, u64)> = Vec::new();
+    let mut recent: Vec<(SubagentRow, Option<f64>)> = Vec::new();
+    let mut finished: Vec<(SubagentRow, Option<f64>)> = Vec::new();
+    for (a, _) in &g.agents {
+        for c in &a.children {
+            if seen.contains(&c.id.as_str()) {
+                continue;
+            }
+            seen.push(&c.id);
+            let last = c
+                .last_activity
+                .as_deref()
+                .and_then(crate::cross::rfc3339_secs);
+            let class = if child_works(c) {
+                Class::Working
+            } else if match last {
+                Some(t) => now - t <= SUBAGENT_RECENT_SECS as f64,
+                None => !c.finished,
+            } {
+                Class::Recent
+            } else {
+                Class::Finished
+            };
+            let end = match class {
+                Class::Finished => last,
+                _ => Some(now),
+            };
+            let elapsed_secs = match (c.started, end) {
+                (0, _) | (_, None) => None,
+                (s, Some(e)) => Some((e - s as f64).max(0.0) as u64),
+            };
+            let doing = match &c.turn {
+                Some(Turn::Working { line }) | Some(Turn::Stopped { line }) => line.clone(),
+                Some(Turn::Asking { question }) => format!("asks: {question}"),
+                None => c.description.clone(),
+            };
+            let row = SubagentRow {
+                pane_id: a.pane_id.clone(),
+                child_id: c.id.clone(),
+                short: c.short.clone(),
+                doing,
+                elapsed_secs,
+                working: matches!(class, Class::Working),
+            };
+            match class {
+                Class::Working => working.push((row, c.started)),
+                Class::Recent => recent.push((row, last)),
+                Class::Finished => finished.push((row, last)),
+            }
+        }
+    }
+    let newest = |a: &Option<f64>, b: &Option<f64>| match (a, b) {
+        (Some(x), Some(y)) => y.total_cmp(x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    };
+    working.sort_by(|a, b| b.1.cmp(&a.1));
+    recent.sort_by(|a, b| newest(&a.1, &b.1));
+    finished.sort_by(|a, b| newest(&a.1, &b.1));
+    let finished_total = finished.len();
+    SubagentRows {
+        live: working
+            .into_iter()
+            .map(|(r, _)| r)
+            .chain(recent.into_iter().map(|(r, _)| r))
+            .collect(),
+        finished: finished
+            .into_iter()
+            .take(SUBAGENT_FINISHED_MAX)
+            .map(|(r, _)| r)
+            .collect(),
+        finished_total,
+    }
+}
+
+/// The agent a change prompt goes to (3.4 item 4, the plan's agent): of
+/// `g`'s linked agents, shells left out, one linked by `goal`, else by
+/// `pinned`, else any, each the newest `last_activity` first; with none
+/// linked, `project`'s main agent ([`ProjectGroup::main_agent`]).
+pub fn spec_prompt_recipient<'a>(
+    g: &'a PlanGroup,
+    project: &'a ProjectGroup,
+    agents: &'a [AgentInfo],
+) -> Option<&'a AgentInfo> {
+    let tier = |link: &PolicyAgentLink| match link.linked_by.as_str() {
+        "goal" => 0,
+        "pinned" => 1,
+        _ => 2,
+    };
+    let linked = g
+        .agents
+        .iter()
+        .filter(|(a, _)| a.agent != "shell")
+        .filter_map(|(a, link)| link.as_ref().map(|l| (a, tier(l))))
+        .min_by(|(a, ta), (b, tb)| {
+            ta.cmp(tb)
+                .then_with(|| match (last_activity_secs(a), last_activity_secs(b)) {
+                    (Some(x), Some(y)) => y.total_cmp(&x),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                })
+        });
+    match linked {
+        Some((a, _)) => Some(a),
+        None => project.main_agent(agents),
+    }
+}
+
+/// One change prompt the planning plugin's `prompts.list` offers on a
+/// plan (3.4, "The daemon's calls").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecPrompt {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    /// `plan` or `question`; another word from a newer daemon.
+    #[serde(default)]
+    pub scope: String,
+    /// Whether it takes the owner's note before it is rendered.
+    #[serde(default)]
+    pub note: bool,
+}
+
+impl SpecPrompt {
+    /// The prompts of a `prompts.list` result, in order; entries with no
+    /// `id` or `label`, or not readable, are left out.
+    pub fn of(result: &Value) -> Vec<SpecPrompt> {
+        result
+            .get("prompts")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| serde_json::from_value::<SpecPrompt>(v.clone()).ok())
+                    .filter(|p| !p.id.is_empty() && !p.label.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// A `plugin.notify` of the plan policy plugin, read.
@@ -1708,5 +1952,402 @@ mod tests {
             plan_params("docs/design/x.md", Some("w1:p1")),
             json!({"path": "docs/design/x.md", "pane_id": "w1:p1"})
         );
+    }
+
+    // Plan 20261206_03 (active specs and subagents), step 3.
+
+    fn link(pane: &str, by: &str) -> PolicyAgentLink {
+        PolicyAgentLink {
+            pane_id: pane.into(),
+            linked_by: by.into(),
+            ..Default::default()
+        }
+    }
+
+    /// 3.1: a shown Draft or In implementation plan is in progress with a
+    /// linked agent by any `linked_by`, a task, or an amendment within
+    /// 24 h; a missing `updated_at`, another placement, or another status
+    /// is not.
+    #[test]
+    fn specs_in_progress() {
+        let old = ago(5, 0);
+        let base = history("p", "/r/a", "Draft", Some(&old));
+        let shown = |p: &PolicyPlanGroup| spec_in_progress(p, PlanPlacement::Shown, now());
+        assert!(!shown(&base), "nothing linked, no task, old");
+        for by in [
+            "goal",
+            "pinned",
+            "reply_path",
+            "summary_title",
+            "worktree_branch",
+            "gemini",
+        ] {
+            let mut p = base.clone();
+            p.agents = vec![link("w1:p1", by)];
+            assert!(shown(&p), "{by}");
+        }
+        let mut task = base.clone();
+        task.task = true;
+        assert!(shown(&task));
+        let h23 = ago(0, 23 * 3600);
+        let h25 = ago(1, 3600);
+        assert!(shown(&history("p", "/r/a", "Draft", Some(&h23))), "23 h");
+        assert!(!shown(&history("p", "/r/a", "Draft", Some(&h25))), "25 h");
+        assert!(!shown(&history("p", "/r/a", "Draft", None)), "missing");
+        assert!(shown(&history(
+            "p",
+            "/r/a",
+            "In implementation",
+            Some(&h23)
+        )));
+        let mut linked = base.clone();
+        linked.agents = vec![link("w1:p1", "goal")];
+        for placement in [
+            PlanPlacement::Stale,
+            PlanPlacement::BeyondLimit,
+            PlanPlacement::Excluded,
+        ] {
+            assert!(
+                !spec_in_progress(&linked, placement, now()),
+                "{placement:?}"
+            );
+        }
+        // An Implemented plan with a task is shown, but is not a spec.
+        let mut done = history("d", "/r/a", "Implemented", Some(&h23));
+        done.task = true;
+        done.agents = vec![link("w1:p1", "goal")];
+        assert_eq!(
+            place_plans(std::slice::from_ref(&done), now()),
+            [PlanPlacement::Shown]
+        );
+        assert!(!shown(&done));
+        let mut held = history("h", "/r/a", "Hold", Some(&h23));
+        held.task = true;
+        assert!(!shown(&held));
+    }
+
+    fn child(id: &str, extra: Value) -> ChildInfo {
+        let mut v = json!({"id": id, "short": format!("{id} short"), "description": format!("{id} described")});
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn with_children(pane: &str, children: Vec<ChildInfo>) -> (AgentInfo, Option<PolicyAgentLink>) {
+        let mut a = agent(pane, "claude");
+        a.children = children;
+        (a, Some(link(pane, "goal")))
+    }
+
+    fn group(agents: Vec<(AgentInfo, Option<PolicyAgentLink>)>) -> PlanGroup {
+        PlanGroup {
+            plan: Some(history("p", "/r/a", "Draft", None)),
+            agents,
+        }
+    }
+
+    fn ids(rows: &[SubagentRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.child_id.as_str()).collect()
+    }
+
+    /// 3.3 items 1 to 3: working rows first, newest started first; then
+    /// recent ones; the finished folded, newest first, at most 8; an older
+    /// daemon's running child is working; a child under two linked agents
+    /// once.
+    #[test]
+    fn subagent_rows_by_class() {
+        let t = now() as u64;
+        let mut finished: Vec<ChildInfo> = (1..=10)
+            .map(|n| {
+                child(
+                    &format!("f{n}"),
+                    json!({"finished": true, "started": t - 7200,
+                           "last_activity": ago(0, 3600 - n * 60)}),
+                )
+            })
+            .collect();
+        let older_done = child("od", json!({"finished": true, "started": t - 50}));
+        finished.push(older_done);
+        let mut p1 = vec![
+            child(
+                "w-old",
+                json!({"working": true, "started": t - 120,
+                                  "last_activity": ago(0, 1)}),
+            ),
+            child(
+                "w-new",
+                json!({"working": true, "started": t - 30,
+                                  "last_activity": ago(0, 1)}),
+            ),
+            child(
+                "recent",
+                json!({"finished": true, "started": t - 900,
+                                   "last_activity": ago(0, 5 * 60)}),
+            ),
+            child("older", json!({"started": t - 60})),
+            child(
+                "edge",
+                json!({"started": t - 900,
+                                 "last_activity": ago(0, 601)}),
+            ),
+        ];
+        p1.extend(finished);
+        let p2 = vec![
+            child("w-new", json!({"working": true, "started": t - 30})),
+            child(
+                "r2",
+                json!({"started": t - 300, "last_activity": ago(0, 9 * 60)}),
+            ),
+        ];
+        let rows = subagent_rows(
+            &group(vec![with_children("w1:p1", p1), with_children("w1:p2", p2)]),
+            now(),
+        );
+        assert_eq!(
+            ids(&rows.live),
+            ["w-new", "older", "w-old", "recent", "r2"],
+            "working newest started first (the older daemon's at t-60), then recent newest first"
+        );
+        assert_eq!(
+            rows.live.iter().map(|r| r.working).collect::<Vec<_>>(),
+            [true, true, true, false, false]
+        );
+        let w = &rows.live[0];
+        assert_eq!(w.pane_id, "w1:p1", "the first parent kept");
+        assert_eq!(w.elapsed_secs, Some(30));
+        assert_eq!(w.short, "w-new short");
+        assert_eq!(
+            rows.live[3].elapsed_secs,
+            Some(900),
+            "recent: now - started"
+        );
+        assert_eq!(
+            rows.finished_total, 12,
+            "ten, the older daemon's, and the 10:01 one"
+        );
+        assert_eq!(
+            ids(&rows.finished),
+            ["edge", "f10", "f9", "f8", "f7", "f6", "f5", "f4"],
+            "newest first: the one 10:01 ago is past the ten minutes"
+        );
+        assert_eq!(rows.finished[0].elapsed_secs, Some(900 - 601));
+        // f10 ended 50 min ago, started 2 h ago.
+        assert_eq!(rows.finished[1].elapsed_secs, Some(7200 - 3000));
+        // An older daemon's finished child sorts last and has no elapsed.
+        let all = subagent_rows(
+            &group(vec![with_children(
+                "w1:p1",
+                vec![child("od", json!({"finished": true, "started": t - 50}))],
+            )]),
+            now(),
+        );
+        assert_eq!(all.finished_total, 1);
+        assert_eq!(all.finished[0].elapsed_secs, None);
+        assert!(all.live.is_empty());
+        // None at all.
+        assert_eq!(
+            subagent_rows(&group(vec![with_children("w1:p1", vec![])]), now()),
+            SubagentRows::default()
+        );
+    }
+
+    /// 3.3 item 4: `doing` from each `turn` shape, else the description;
+    /// a negative elapsed is 0; `started` 0 leaves it off.
+    #[test]
+    fn subagent_row_text_and_elapsed() {
+        let t = now() as u64;
+        let rows = subagent_rows(
+            &group(vec![with_children(
+                "w1:p1",
+                vec![
+                    child(
+                        "a",
+                        json!({"working": true, "started": t - 40,
+                        "turn": {"state": "working", "line": "Reading the plan"}}),
+                    ),
+                    child(
+                        "b",
+                        json!({"working": true, "started": t - 30,
+                        "turn": {"state": "stopped", "line": "Done reading"}}),
+                    ),
+                    child(
+                        "c",
+                        json!({"working": true, "started": t - 20,
+                        "turn": {"state": "asking", "question": "Which file?"}}),
+                    ),
+                    child("d", json!({"working": true, "started": t - 10})),
+                    child("future", json!({"working": true, "started": t + 100})),
+                    child("zero", json!({"working": true, "started": 0})),
+                ],
+            )]),
+            now(),
+        );
+        let doing: Vec<(&str, &str, Option<u64>)> = rows
+            .live
+            .iter()
+            .map(|r| (r.child_id.as_str(), r.doing.as_str(), r.elapsed_secs))
+            .collect();
+        assert_eq!(
+            doing,
+            [
+                ("future", "future described", Some(0)),
+                ("d", "d described", Some(10)),
+                ("c", "asks: Which file?", Some(20)),
+                ("b", "Done reading", Some(30)),
+                ("a", "Reading the plan", Some(40)),
+                ("zero", "zero described", None),
+            ]
+        );
+        // A finished one that last wrote before it started: 0.
+        let rows = subagent_rows(
+            &group(vec![with_children(
+                "w1:p1",
+                vec![child(
+                    "x",
+                    json!({"finished": true, "started": t - 3000,
+                           "last_activity": ago(0, 3600)}),
+                )],
+            )]),
+            now(),
+        );
+        assert_eq!(rows.finished[0].elapsed_secs, Some(0));
+    }
+
+    /// 3.4 item 4: goal over pinned over the newest other link, shells
+    /// skipped; the project's main agent with none linked; none at all.
+    #[test]
+    fn spec_prompt_recipients() {
+        let at = |pane: &str, kind: &str, last: &str| {
+            let mut a = agent(pane, kind);
+            a.cwd = Some("/r/a".into());
+            a.last_activity = Some(last.to_string());
+            a
+        };
+        let (old, mid, new) = (ago(0, 3000), ago(0, 2000), ago(0, 1000));
+        let linked = |list: Vec<(AgentInfo, &str)>| PlanGroup {
+            plan: Some(history("p", "/r/a", "Draft", None)),
+            agents: list
+                .into_iter()
+                .map(|(a, by)| {
+                    let l = link(&a.pane_id, by);
+                    (a, Some(l))
+                })
+                .collect(),
+        };
+        let project = |g: &PlanGroup| ProjectGroup {
+            project: Some(PolicyProject {
+                root: "/r/a".into(),
+                name: "a".into(),
+            }),
+            plans: vec![g.clone()],
+        };
+        let pick = |g: &PlanGroup, agents: &[AgentInfo]| -> Option<String> {
+            let p = project(g);
+            spec_prompt_recipient(g, &p, agents).map(|a| a.pane_id.clone())
+        };
+        let g = linked(vec![
+            (at("pin", "claude", &new), "pinned"),
+            (at("goal", "claude", &old), "goal"),
+            (at("sum", "claude", &new), "summary_title"),
+            (at("sh", "shell", &new), "goal"),
+        ]);
+        assert_eq!(pick(&g, &[]).as_deref(), Some("goal"), "goal over pinned");
+        let g = linked(vec![
+            (at("sum", "claude", &new), "summary_title"),
+            (at("pin", "claude", &old), "pinned"),
+        ]);
+        assert_eq!(pick(&g, &[]).as_deref(), Some("pin"), "pinned over newer");
+        let g = linked(vec![
+            (at("r1", "claude", &old), "reply_path"),
+            (at("r2", "claude", &new), "summary_title"),
+            (at("r3", "claude", &mid), "gemini"),
+        ]);
+        assert_eq!(pick(&g, &[]).as_deref(), Some("r2"), "the newest");
+        // A shell only: skipped, so the project's main agent.
+        let g = linked(vec![(at("sh", "shell", &new), "goal")]);
+        let elsewhere = {
+            let mut a = at("far", "claude", &new);
+            a.cwd = Some("/r/b".into());
+            a
+        };
+        let main = [at("m1", "claude", &old), at("m2", "codex", &mid), elsewhere];
+        assert_eq!(pick(&g, &main).as_deref(), Some("m2"), "the main agent");
+        let none = linked(vec![]);
+        assert_eq!(pick(&none, &main).as_deref(), Some("m2"));
+        assert_eq!(pick(&none, &[]), None, "none at all");
+    }
+
+    /// 3.2 A on the wire: `questions` is additive; an overview without it
+    /// reads as empty, and an empty list is left off.
+    #[test]
+    fn plan_questions_on_the_wire() {
+        let o: PolicyOverview = serde_json::from_value(json!({
+            "plans": [{"path": "a", "status": "Draft", "open_questions": 2}]
+        }))
+        .unwrap();
+        assert!(o.plans[0].questions.is_empty());
+        assert!(
+            serde_json::to_value(&o.plans[0])
+                .unwrap()
+                .get("questions")
+                .is_none()
+        );
+        let row = json!({
+            "path": "a", "open_questions": 13,
+            "questions": [
+                {"n": 1, "lead": "Colour.", "text": "Which colour?", "recommended": true},
+                {"n": 3, "lead": null, "text": "Whether to round.", "recommended": false},
+                {"n": 4}
+            ]
+        });
+        let p: PolicyPlanGroup = serde_json::from_value(row).unwrap();
+        assert_eq!(
+            p.questions,
+            [
+                PlanQuestion {
+                    n: 1,
+                    lead: Some("Colour.".into()),
+                    text: "Which colour?".into(),
+                    recommended: true,
+                },
+                PlanQuestion {
+                    n: 3,
+                    lead: None,
+                    text: "Whether to round.".into(),
+                    recommended: false,
+                },
+                PlanQuestion {
+                    n: 4,
+                    ..Default::default()
+                },
+            ]
+        );
+        assert_eq!(p.open_questions, Some(13));
+    }
+
+    /// 3.4: `prompts.list`'s result read; unreadable entries left out.
+    #[test]
+    fn spec_prompts_of_a_list() {
+        let r = json!({"prompts": [
+            {"id": "propose-answers", "label": "Propose answers", "scope": "plan", "note": false},
+            {"id": "rework-question", "label": "Rework", "scope": "question", "note": true},
+            {"id": "", "label": "No id"},
+            {"id": "x", "label": 3},
+            {"id": "later", "label": "From a newer daemon", "scope": "section", "extra": 1}
+        ]});
+        let ps = SpecPrompt::of(&r);
+        assert_eq!(
+            ps.iter()
+                .map(|p| (p.id.as_str(), p.scope.as_str(), p.note))
+                .collect::<Vec<_>>(),
+            [
+                ("propose-answers", "plan", false),
+                ("rework-question", "question", true),
+                ("later", "section", false),
+            ]
+        );
+        assert!(SpecPrompt::of(&json!({})).is_empty());
+        assert!(SpecPrompt::of(&json!({"prompts": []})).is_empty());
     }
 }

@@ -1767,3 +1767,17 @@ differently:
   implementation or has a task, however many or old, and fill the places
   left of `PLANS_PER_PROJECT` with the newest others. A plan with no
   `updated_at` is never `Stale`; it still sorts as the oldest.
+
+## flankr-companion 0.8.20 — 2026-12-06 (the commit tagged `flankr-companion-v0.8.20`)
+
+The active specs and subagents plan, step 3. Additive, a patch under the
+0.8.x hold:
+
+- Added: `PolicyPlanGroup::questions` (`#[serde(default)]`, left out when
+  empty) and `PlanQuestion`.
+- Added: `SPEC_RECENT_SECS` and `spec_in_progress`.
+- Added: `SUBAGENT_RECENT_SECS`, `SubagentRow`, `SubagentRows` and
+  `subagent_rows`.
+- Added: `spec_prompt_recipient`.
+- Added: `SpecPrompt` and `SpecPrompt::of`, read from the planning
+  plugin's `prompts.list`.
