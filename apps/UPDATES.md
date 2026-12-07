@@ -536,3 +536,14 @@ These changes came before the app had version numbers.
 **Fixed**
 - On the active tasks screen, an agent's question and its Yes and No
   buttons are under that agent again, not drawn over the next one.
+
+## 0.8.7 — 2026-12-06
+
+**Changed**
+- The active tasks screen is now a list of cards, each as tall as its
+  content, with a coloured left edge: blue for a question, amber for a
+  confirmation, green for a task. Long titles, requests, status lines and
+  goals wrap instead of being cut, and every button sits under its own
+  text.
+- An active plan's quiet subagents fold inside that plan's card, under
+  "N inactive", instead of under the project's.

@@ -27,6 +27,17 @@
 //!   worktree; its turn, running subagents and policy line) and its
 //!   events; and with the plugin off or missing, one line at the top and
 //!   every agent there.
+//!
+//! Laid out as a ribbon of cards, as the session log's
+//! (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md,
+//! 2.1, and its 2026-12-06 20:43 EST amendment): each heading and each
+//! plan's, agent's or goal's card is laid out once at y = 0, at the
+//! height its content takes, and cached by its key; a card's top is the
+//! sum of the heights above it. Inside a card each block starts where the
+//! one above it ends, and a request's buttons come after its wrapped text.
+//! Drawing is clipped to the viewport, and only the controls whose
+//! rectangles meet it take taps; a card's buttons come before its row's
+//! own taps (open, fold, expand).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -61,24 +72,37 @@ pub const RESORT_AFTER: Duration = Duration::from_secs(2);
 
 /// Heights and sizes, in points (2.3 item 5).
 const PROJECT_H: f32 = 30.0;
-const HEADER_H: f32 = 40.0;
-const AGENT_H: f32 = 44.0;
 const CHILD_H: f32 = 16.0;
 const SUBAGENT_H: f32 = 22.0;
-const EVENT_H: f32 = 52.0;
-const BUTTON_H: f32 = 36.0;
+const BUTTON_H: f32 = 30.0;
 const BUTTON_W: f32 = 96.0;
+/// A card's look (plan 20261116_02, 2.1 item 5), in points: the coloured
+/// edge at its left, its padding inside, the gap under it, its corners,
+/// and the space between a request's text and its buttons and between
+/// buttons.
+const EDGE: f32 = 4.0;
+const CARD_PAD: f32 = 10.0;
+const CARD_GAP: f32 = 8.0;
+const CARD_RADIUS: f32 = 10.0;
+const BUTTON_GAP: f32 = 6.0;
+/// A heading's height: *Not on a plan*, a notice, *N hidden*.
+const LINE_H: f32 = 30.0;
 const TITLE_PT: f32 = 15.0;
 const LINE_PT: f32 = 13.0;
 const DIM_PT: f32 = 11.0;
 const PAD: f32 = 12.0;
 const INDENT: f32 = 16.0;
 const GLYPH_W: f32 = 72.0;
+/// The start of a card section's fold key: the section is its card's
+/// plan's path after it.
+const SECTION: &str = "section:";
 
 /// What a tap in the list asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListHit {
-    /// Fold or unfold a plan's group.
+    /// Fold or unfold: a project (`project:<root>`), a plan's group (its
+    /// path), *Not on a plan* (empty), a project's inactive tasks
+    /// (`inactive:<root>`), or a card's section (`section:<path>`).
     Fold(String),
     /// The task's glyph: autocontinue on (`true`) or off.
     Autocontinue { path: String, on: bool },
@@ -163,13 +187,17 @@ pub fn clock(ts: &str) -> Option<String> {
         .then(|| t.to_string())
 }
 
-/// One thing laid out, in content coordinates.
+/// One block of a card, in the card's coordinates (y from its top).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Item {
     rect: Rect,
     texts: Vec<(String, [f32; 2], f32, [f32; 4])>,
     fills: Vec<(Rect, [f32; 4], f32)>,
+    /// Its buttons: tried before any row's tap of its card.
     hits: Vec<(Rect, ListHit)>,
+    /// Its row's own taps (open its agent, fold, expand): tried after
+    /// every button of its card (plan 20261116_02, 2.1 item 3).
+    taps: Vec<(Rect, ListHit)>,
     /// What a sideways swipe on it hides, if anything.
     key: Option<Hide>,
     /// Its glyphs, from the terminal face's symbol page (2.1).
@@ -179,26 +207,57 @@ struct Item {
     chevrons: Vec<([f32; 2], bool, [f32; 4])>,
 }
 
-impl Item {
-    /// Moves it down by `dy`.
-    fn shift(&mut self, dy: f32) {
-        self.rect.y += dy;
-        for t in &mut self.texts {
-            t.1[1] += dy;
-        }
-        for f in &mut self.fills {
-            f.0.y += dy;
-        }
-        for h in &mut self.hits {
-            h.0.y += dy;
-        }
-        for g in &mut self.glyphs {
-            g.at[1] += dy;
-        }
-        for c in &mut self.chevrons {
-            c.0[1] += dy;
-        }
+/// One card of the ribbon (plan 20261116_02, 2.1 item 3): its blocks laid
+/// out from y = 0, and its height, the gap under it included. Kept by its
+/// key until the content changes ([`PlanList::relayout`]), the width or
+/// scale does, or one of its own folds is tapped.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Card {
+    height: f32,
+    items: Vec<Item>,
+    /// Its rows swiped away, left out of it.
+    hidden: usize,
+    /// The content's generation and the width and scale it was laid out
+    /// at.
+    generation: u64,
+    laid_at: (f32, f32),
+}
+
+impl Card {
+    /// The hit at `p`, in its coordinates: the smallest button there,
+    /// else the smallest row's tap.
+    fn hit_at(&self, p: [f32; 2]) -> Option<ListHit> {
+        let smallest = |list: Vec<&(Rect, ListHit)>| {
+            list.into_iter()
+                .filter(|(r, _)| r.contains(p))
+                .min_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)))
+                .map(|(_, h)| h.clone())
+        };
+        smallest(self.items.iter().flat_map(|i| &i.hits).collect())
+            .or_else(|| smallest(self.items.iter().flat_map(|i| &i.taps).collect()))
     }
+
+    /// Whether one of its rows' taps is `hit`.
+    fn has_tap(&self, hit: &ListHit) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.taps.iter().any(|(_, h)| h == hit))
+    }
+}
+
+/// Where a card's content goes across the list: its panel's left and
+/// width, and its text's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Inner {
+    panel_x: f32,
+    panel_w: f32,
+    x: f32,
+    w: f32,
+}
+
+/// Whether `a` and `b` share any area (touching edges do not).
+fn meets(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 /// A glyph of a row (the active tasks overview plan, 2.1): a kind's, at
@@ -300,8 +359,23 @@ pub struct PlanList {
     confirm_panes: HashMap<u64, String>,
     /// Buttons pressed, dim until their event changes.
     pressed: HashSet<String>,
-    items: Vec<Item>,
+    /// The cards laid out, by key (plan 20261116_02, the 20:43 EST
+    /// amendment, item 2).
+    cache: HashMap<String, Card>,
+    /// The ribbon: the cards shown, top to bottom, and each one's top.
+    order: Vec<String>,
+    tops: Vec<f32>,
+    /// The content's generation: a card laid out at another is laid out
+    /// again.
+    generation: u64,
+    /// The cards' sections open (`section:<path>`), and the projects whose
+    /// inactive tasks are open, by root (2.4 item 4), for this app session.
+    expanded: HashSet<String>,
+    disclosed: HashSet<String>,
     height: f32,
+    /// How many cards were laid out (tests).
+    #[cfg(test)]
+    layouts: usize,
     now: Duration,
     dirty: bool,
     /// Event rows swiped away, by identity.
@@ -317,7 +391,7 @@ pub struct PlanList {
     refreshing: Option<Duration>,
     /// The projects' order as last sorted, by root, and how long since a
     /// finger was down.
-    order: Vec<String>,
+    projects_order: Vec<String>,
     since_touch: Duration,
     /// The wall clock in tests; the system's otherwise.
     wall: Option<f64>,
@@ -346,8 +420,15 @@ impl PlanList {
             confirms: HashMap::new(),
             confirm_panes: HashMap::new(),
             pressed: HashSet::new(),
-            items: Vec::new(),
+            cache: HashMap::new(),
+            order: Vec::new(),
+            tops: Vec::new(),
+            generation: 0,
+            expanded: HashSet::new(),
+            disclosed: HashSet::new(),
             height: 0.0,
+            #[cfg(test)]
+            layouts: 0,
             now: Duration::ZERO,
             dirty: true,
             hidden_events: HashSet::new(),
@@ -356,7 +437,7 @@ impl PlanList {
             gesture: None,
             pull: 0.0,
             refreshing: None,
-            order: Vec::new(),
+            projects_order: Vec::new(),
             since_touch: RESORT_AFTER,
             wall: None,
             clock: Duration::ZERO,
@@ -368,7 +449,9 @@ impl PlanList {
         if viewport != self.viewport || s != self.s {
             self.viewport = viewport;
             self.s = s;
-            self.relayout();
+            // A new width or scale lays every card out again; a new
+            // height only moves the end.
+            self.rebuild();
         }
     }
 
@@ -397,11 +480,26 @@ impl PlanList {
 
     /// Whether a working row's spinner is in view.
     pub fn spinning(&self) -> bool {
-        let top = self.scroll.offset();
-        let (vy, vh) = (top, self.viewport.h);
-        self.items.iter().any(|i| {
-            i.glyphs.iter().any(|g| g.spin) && i.rect.y + i.rect.h >= vy && i.rect.y <= vy + vh
-        })
+        self.visible()
+            .any(|(card, _)| card.items.iter().any(|i| i.glyphs.iter().any(|g| g.spin)))
+    }
+
+    /// The ribbon's cards, top to bottom, with their tops.
+    fn ribbon(&self) -> impl Iterator<Item = (&Card, f32)> {
+        self.order
+            .iter()
+            .zip(&self.tops)
+            .filter_map(|(k, &top)| self.cache.get(k).map(|c| (c, top)))
+    }
+
+    /// The cards that meet the viewport, each with the y on the screen of
+    /// its top.
+    fn visible(&self) -> impl Iterator<Item = (&Card, f32)> {
+        let v = self.viewport;
+        let dy = v.y - self.scroll.offset();
+        self.ribbon()
+            .map(move |(c, top)| (c, top + dy))
+            .filter(move |(c, y)| *y < v.y + v.h && *y + c.height > v.y)
     }
 
     /// The plugin's answer, or why there is none.
@@ -540,7 +638,7 @@ impl PlanList {
     /// The groups to draw: the plugin's joined to the agents, or one
     /// **Not on a plan** group.
     fn groups(&self) -> Vec<PlanGroup> {
-        self.projects(&self.order)
+        self.projects(&self.projects_order)
             .into_iter()
             .flat_map(|p| p.plans)
             .collect()
@@ -554,13 +652,45 @@ impl PlanList {
         }
     }
 
+    /// The content changed: every card is laid out again.
     fn relayout(&mut self) {
+        self.generation += 1;
+        self.rebuild();
+    }
+
+    /// `key`'s card: `None` while the one kept is current, else `build`'s
+    /// blocks laid out anew (plan 20261116_02, the 20:43 EST amendment,
+    /// item 2).
+    fn card(&self, key: &str, build: impl FnOnce() -> (Vec<Item>, f32, usize)) -> Option<Card> {
+        let at = (self.viewport.w, self.s);
+        if self
+            .cache
+            .get(key)
+            .is_some_and(|c| c.generation == self.generation && c.laid_at == at)
+        {
+            return None;
+        }
+        let (items, height, hidden) = build();
+        Some(Card {
+            height,
+            items,
+            hidden,
+            generation: self.generation,
+            laid_at: at,
+        })
+    }
+
+    /// Puts the ribbon together: the cards to show, in order, each laid
+    /// out again only when its own is not current, and their tops.
+    fn rebuild(&mut self) {
         self.dirty = true;
         let s = self.s;
         let w = self.viewport.w;
-        let mut y = 0.0;
-        let mut items = Vec::new();
-        let mut hidden = 0;
+        // Every card considered (laid out anew, or `None`: kept), and the
+        // ones shown, in order.
+        let mut cards: Vec<(String, Option<Card>)> = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
+        let mut hidden_tasks = 0;
         // The pull's line, while pulled or refreshing.
         let pull_h = if self.refreshing.is_some() {
             PULL_ARM * s
@@ -575,74 +705,63 @@ impl PlanList {
             } else {
                 crate::agent::PULL_TO_REFRESH
             };
-            items.push(Item {
-                rect: Rect::new(0.0, y, w, pull_h),
-                texts: vec![(
-                    text.to_string(),
-                    [PAD * s, y + (pull_h - line_h(DIM_PT * s)) * 0.5],
-                    DIM_PT * s,
-                    theme().dim,
-                )],
-                fills: Vec::new(),
-                hits: Vec::new(),
-                key: None,
-                ..Default::default()
+            let key = format!("pull:{pull_h}:{text}");
+            let card = self.card(&key, || {
+                let item = Item {
+                    rect: Rect::new(0.0, 0.0, w, pull_h),
+                    texts: vec![(
+                        text.to_string(),
+                        [PAD * s, (pull_h - line_h(DIM_PT * s)) * 0.5],
+                        DIM_PT * s,
+                        theme().dim,
+                    )],
+                    ..Default::default()
+                };
+                (vec![item], pull_h, 0)
             });
-            y += pull_h;
+            shown.push(key.clone());
+            cards.push((key, card));
         }
         if self.grouping != Grouping::ByPlan {
-            let text = if self.grouping == Grouping::OlderFlankr {
-                copy::TASKS_OLDER_FLANKR.text
-            } else {
-                copy::TASKS_TURN_ON.text
-            };
-            let h = 32.0 * s;
-            items.push(Item {
-                rect: Rect::new(0.0, y, w, h),
-                texts: vec![(
-                    text.to_string(),
-                    [PAD * s, y + 8.0 * s],
-                    LINE_PT * s,
-                    theme().accent,
-                )],
-                fills: Vec::new(),
-                hits: vec![(Rect::new(0.0, y, w, h), ListHit::Settings)],
-                key: None,
-                ..Default::default()
+            let key = format!("notice:{:?}", self.grouping);
+            let card = self.card(&key, || {
+                let text = if self.grouping == Grouping::OlderFlankr {
+                    copy::TASKS_OLDER_FLANKR.text
+                } else {
+                    copy::TASKS_TURN_ON.text
+                };
+                let mut item = self.line(text, LINE_PT, theme().accent, w);
+                item.hits.push((item.rect, ListHit::Settings));
+                let h = item.rect.h;
+                (vec![item], h, 0)
             });
-            y += h;
+            shown.push(key.clone());
+            cards.push((key, card));
         }
         // Sorted again by activity once no finger has been down for
         // RESORT_AFTER; else in the order kept.
-        if self.since_touch >= RESORT_AFTER || self.order.is_empty() {
-            self.order = self
+        if self.since_touch >= RESORT_AFTER || self.projects_order.is_empty() {
+            self.projects_order = self
                 .projects(&[])
                 .iter()
                 .map(|p| p.key().to_string())
                 .collect();
         }
-        let projects = self.projects(&self.order);
+        let projects = self.projects(&self.projects_order);
         let linked = projects
             .iter()
             .flat_map(|p| p.plans.iter())
             .filter(|g| g.plan.is_some())
             .count();
         if self.grouping == Grouping::ByPlan && linked == 0 {
-            let h = 28.0 * s;
-            items.push(Item {
-                rect: Rect::new(0.0, y, w, h),
-                texts: vec![(
-                    copy::TASKS_NONE.text.to_string(),
-                    [PAD * s, y + 6.0 * s],
-                    LINE_PT * s,
-                    theme().dim,
-                )],
-                fills: Vec::new(),
-                hits: Vec::new(),
-                key: None,
-                ..Default::default()
+            let key = "none".to_string();
+            let card = self.card(&key, || {
+                let item = self.line(copy::TASKS_NONE.text, LINE_PT, theme().dim, w);
+                let h = item.rect.h;
+                (vec![item], h, 0)
             });
-            y += h;
+            shown.push(key.clone());
+            cards.push((key, card));
         }
         // A task swiped away stays hidden until a new event row or a
         // state change (the 2026-11-13 01:07 EST amendment, item 3).
@@ -662,163 +781,309 @@ impl PlanList {
             .filter(|(a, _)| goal_home(a).is_some())
             .map(|(a, _)| a.pane_id.clone())
             .collect();
+        let wall = self.wall();
         for project in &projects {
-            let key = format!("project:{}", project.key());
             if let Some(pr) = &project.project {
-                // Its arrow opens its main agent (2.5).
-                let main = project.main_agent(&self.agents).map(|a| a.pane_id.clone());
-                let item = self.project_line(pr, &key, main, y, w);
-                y += item.rect.h;
-                items.push(item);
+                let key = format!("project:{}", project.key());
+                let card = self.card(&key, || {
+                    // Its arrow opens its main agent (2.5).
+                    let main = project.main_agent(&self.agents).map(|a| a.pane_id.clone());
+                    let item = self.project_line(pr, &key, main, 0.0, w);
+                    let h = item.rect.h;
+                    (vec![item], h, 0)
+                });
+                shown.push(key.clone());
+                cards.push((key.clone(), card));
                 if self.folded.contains(&key) {
                     continue;
                 }
             }
-            // Each row and what goes under it, laid out from 0, and
-            // whether it is inactive (the active tasks overview plan, 2.3).
-            let mut units: Vec<(bool, Vec<Item>)> = Vec::new();
-            let mut unit = |inactive: bool, list: Vec<Item>| {
-                if !list.is_empty() {
-                    units.push((inactive, list));
-                }
-            };
+            // Each card of the project, and whether it is inactive (the
+            // active tasks overview plan, 2.3).
+            let mut units: Vec<(bool, String)> = Vec::new();
             for g in &project.plans {
                 if g.plan.is_none() && g.agents.is_empty() {
                     continue;
                 }
-                if let Some(p) = &g.plan
-                    && let Some((sig, keys)) = self.hidden_tasks.get(&p.path)
-                {
-                    let now_keys = self.event_keys(g);
-                    if *sig == task_state(p, g) && now_keys.is_subset(keys) {
-                        hidden += 1;
-                        continue;
+                if let Some(p) = &g.plan {
+                    if let Some((sig, keys)) = self.hidden_tasks.get(&p.path) {
+                        let now_keys = self.event_keys(g);
+                        if *sig == task_state(p, g) && now_keys.is_subset(keys) {
+                            hidden_tasks += 1;
+                            continue;
+                        }
+                        back.push(p.path.clone());
                     }
-                    back.push(p.path.clone());
-                }
-                let mut list = Vec::new();
-                let mut uy = 0.0;
-                let header = self.header(g, uy, w);
-                uy += header.rect.h;
-                list.push(header);
-                let fold = g.plan.as_ref().map_or(String::new(), |p| p.path.clone());
-                if g.plan.is_some() {
                     let active = self.plan_active(g);
-                    if !self.folded.contains(&fold) {
-                        // A plan's subagents, then its agents' events: no
-                        // agent row (the 01:52 EST amendment, items 3 and
-                        // 5); an active plan's old subagents fold away.
-                        let item = self
-                            .subagent_lines(g, uy, w, |c| !active || child_active(c, self.wall()));
-                        if item.rect.h > 0.0 {
-                            uy += item.rect.h;
-                            list.push(item);
-                        }
-                        for (agent, _) in &g.agents {
-                            for item in self.event_rows(agent, uy, w) {
-                                if let Some(Hide::Event(k)) = &item.key
-                                    && self.hidden_events.contains(k)
-                                {
-                                    hidden += 1;
-                                    continue;
-                                }
-                                uy += item.rect.h;
-                                list.push(item);
-                            }
-                        }
-                    }
-                    unit(!active, list);
-                    if active && !self.folded.contains(&fold) {
-                        let old = self.subagent_lines(g, 0.0, w, |c| !child_active(c, self.wall()));
-                        if old.rect.h > 0.0 {
-                            unit(true, vec![old]);
-                        }
-                    }
+                    let key = format!("plan:{}", p.path);
+                    let card = self.card(&key, || self.plan_card(g, active, wall, w));
+                    cards.push((key.clone(), card));
+                    units.push((!active, key));
                     continue;
                 }
-                // Not on a plan: its line, then each agent as a row.
-                unit(false, list);
-                if self.folded.contains(&fold) {
+                // Not on a plan: its line, then each agent as a card.
+                let key = "rest".to_string();
+                let card = self.card(&key, || {
+                    let mut item =
+                        self.line(copy::TASKS_NOT_ON_A_PLAN.text, TITLE_PT, theme().fg, w);
+                    item.taps.push((item.rect, ListHit::Fold(String::new())));
+                    let h = item.rect.h;
+                    (vec![item], h, 0)
+                });
+                cards.push((key.clone(), card));
+                units.push((false, key));
+                if self.folded.contains("") {
                     continue;
                 }
                 for (agent, link) in &g.agents {
-                    let mut list = Vec::new();
-                    let mut uy = 0.0;
-                    let item = self.agent_line(agent, link.as_ref(), uy, w);
-                    uy += item.rect.h;
-                    list.push(item);
-                    // Its goal under it, when no project took it.
-                    if let Some((a, goal)) = goals.iter().find(|(a, _)| a.pane_id == agent.pane_id)
-                        && !homed.contains(&a.pane_id)
-                    {
-                        let item = self.goal_line(a, goal, uy, w);
-                        uy += item.rect.h;
-                        list.push(item);
-                    }
-                    for item in self.event_rows(agent, uy, w) {
-                        if let Some(Hide::Event(k)) = &item.key
-                            && self.hidden_events.contains(k)
-                        {
-                            hidden += 1;
-                            continue;
-                        }
-                        list.push(item);
-                    }
-                    unit(!self.agent_active(agent, link.as_ref()), list);
+                    let key = format!("session:{}", agent.pane_id);
+                    let goal = goals
+                        .iter()
+                        .find(|(a, _)| a.pane_id == agent.pane_id && !homed.contains(&a.pane_id))
+                        .map(|(_, goal)| goal.as_str());
+                    let card = self.card(&key, || self.session_card(agent, link.as_ref(), goal, w));
+                    cards.push((key.clone(), card));
+                    units.push((!self.agent_active(agent, link.as_ref()), key));
                 }
             }
-            // The project's goal rows, after its plans.
+            // The project's goal cards, after its plans.
             if let Some(pr) = &project.project {
                 for (a, goal) in &goals {
                     if goal_home(a).as_deref() == Some(pr.root.as_str()) {
-                        let item = self.goal_line(a, goal, 0.0, w);
-                        unit(!self.agent_active(a, None), vec![item]);
+                        let key = format!("goal:{}", a.pane_id);
+                        let card = self.card(&key, || {
+                            let inner = self.inner(w);
+                            let item = self.goal_line(a, goal, inner, CARD_PAD * s);
+                            let end = item.rect.y + item.rect.h;
+                            let (items, h) = self.panel(vec![item], end, theme().band, inner);
+                            (items, h, 0)
+                        });
+                        cards.push((key.clone(), card));
+                        units.push((!self.agent_active(a, None), key));
                     }
                 }
             }
-            // The active rows, then the closed **N inactive** section.
+            // The active cards, then the closed **N inactive** section.
+            shown.extend(units.iter().filter(|(i, _)| !*i).map(|(_, k)| k.clone()));
             let inactive = units.iter().filter(|(i, _)| *i).count();
-            for (_, list) in units.iter_mut().filter(|(i, _)| !*i) {
-                y = place(list, y, &mut items);
-            }
             if inactive > 0 {
                 let ikey = format!("inactive:{}", project.key());
-                // Kept in `folded` while open: closed by default (2.3 item 4).
-                let open = self.folded.contains(&ikey);
-                let item = self.inactive_line(inactive, &ikey, open, y, w);
-                y += item.rect.h;
-                items.push(item);
+                // Closed by default (2.3 item 4; plan 20261116_02, 2.4
+                // item 4): open for this app session once tapped.
+                let open = self.disclosed.contains(project.key());
+                let key = format!("{ikey}:{inactive}:{open}");
+                let card = self.card(&key, || {
+                    let item = self.inactive_line(inactive, &ikey, open, 0.0, w);
+                    let h = item.rect.h;
+                    (vec![item], h, 0)
+                });
+                shown.push(key.clone());
+                cards.push((key, card));
                 if open {
-                    for (_, list) in units.iter_mut().filter(|(i, _)| *i) {
-                        y = place(list, y, &mut items);
-                    }
+                    shown.extend(units.iter().filter(|(i, _)| *i).map(|(_, k)| k.clone()));
                 }
             }
         }
+        // The new cards go in; of the rest, those still considered stay.
+        let considered: HashSet<String> = cards.iter().map(|(k, _)| k.clone()).collect();
+        for (key, card) in cards {
+            if let Some(card) = card {
+                #[cfg(test)]
+                {
+                    self.layouts += 1;
+                }
+                self.cache.insert(key, card);
+            }
+        }
+        self.cache.retain(|k, _| considered.contains(k));
+        let hidden = hidden_tasks + self.cache.values().map(|c| c.hidden).sum::<usize>();
         if hidden > 0 {
-            let h = 28.0 * s;
-            items.push(Item {
-                rect: Rect::new(0.0, y, w, h),
-                texts: vec![(
-                    format!("{hidden} hidden \u{b7} {}", copy::TASKS_SHOW.text),
-                    [PAD * s, y + 6.0 * s],
-                    DIM_PT * s,
-                    theme().dim,
-                )],
-                fills: Vec::new(),
-                hits: vec![(Rect::new(0.0, y, w, h), ListHit::ShowHidden)],
-                key: None,
-                ..Default::default()
-            });
-            y += h;
+            let key = format!("hidden:{hidden}");
+            if let Some(card) = self.card(&key, || {
+                let text = format!("{hidden} hidden \u{b7} {}", copy::TASKS_SHOW.text);
+                let mut item = self.line(&text, DIM_PT, theme().dim, w);
+                item.taps.push((item.rect, ListHit::ShowHidden));
+                let h = item.rect.h;
+                (vec![item], h, 0)
+            }) {
+                #[cfg(test)]
+                {
+                    self.layouts += 1;
+                }
+                self.cache.insert(key.clone(), card);
+            }
+            shown.push(key);
         }
         for path in back {
             self.hidden_tasks.remove(&path);
         }
+        // Each top is the sum of the heights above it.
+        let mut y = 0.0;
+        self.tops.clear();
+        for key in &shown {
+            self.tops.push(y);
+            y += self.cache.get(key).map_or(0.0, |c| c.height);
+        }
+        self.order = shown;
         self.hidden = hidden;
-        self.items = items;
         self.height = y;
         self.scroll.set_extent(y, self.viewport.h);
+    }
+
+    /// A plan's card (plan 20261116_02, 2.1 item 2): its header, its
+    /// subagents, an active plan's quiet ones in a section of their own,
+    /// then its agents' events, each block after the one above it; and how
+    /// many of its rows were swiped away.
+    fn plan_card(&self, g: &PlanGroup, active: bool, wall: f64, w: f32) -> (Vec<Item>, f32, usize) {
+        let s = self.s;
+        let inner = self.inner(w);
+        let Some(p) = &g.plan else {
+            return (Vec::new(), 0.0, 0);
+        };
+        let mut blocks = Vec::new();
+        let mut hidden = 0;
+        let header = self.header(g, inner, CARD_PAD * s);
+        let mut y = header.rect.y + header.rect.h;
+        blocks.push(header);
+        if !self.folded.contains(&p.path) {
+            // A plan's subagents, then its agents' events: no agent row
+            // (the 01:52 EST amendment, items 3 and 5); an active plan's
+            // quiet subagents in a section that opens.
+            let item = self.subagent_lines(g, inner, y, |c| !active || child_active(c, wall));
+            if item.rect.h > 0.0 {
+                y += item.rect.h;
+                blocks.push(item);
+            }
+            if active {
+                let quiet = g
+                    .agents
+                    .iter()
+                    .flat_map(|(a, _)| a.children.iter())
+                    .filter(|c| shown_child(c) && !child_active(c, wall))
+                    .count();
+                if quiet > 0 {
+                    let key = format!("{SECTION}{}", p.path);
+                    let open = self.expanded.contains(&key);
+                    let item = self.section_line(quiet, &key, open, inner, y);
+                    y += item.rect.h;
+                    blocks.push(item);
+                    if open {
+                        let item = self.subagent_lines(g, inner, y, |c| !child_active(c, wall));
+                        y += item.rect.h;
+                        blocks.push(item);
+                    }
+                }
+            }
+            for (agent, _) in &g.agents {
+                let (items, n) = self.event_rows(agent, inner, y);
+                hidden += n;
+                if let Some(last) = items.last() {
+                    y = last.rect.y + last.rect.h;
+                }
+                blocks.extend(items);
+            }
+        }
+        let (confirms, questions) = self.waiting(g);
+        let edge = if questions > 0 {
+            theme().question
+        } else if confirms > 0 {
+            theme().accent
+        } else if p.task {
+            theme().green
+        } else {
+            theme().band
+        };
+        let (items, h) = self.panel(blocks, y, edge, inner);
+        (items, h, hidden)
+    }
+
+    /// An agent's card under **Not on a plan**: its line, its goal when no
+    /// project took it, and its events.
+    fn session_card(
+        &self,
+        a: &AgentInfo,
+        link: Option<&PolicyAgentLink>,
+        goal: Option<&str>,
+        w: f32,
+    ) -> (Vec<Item>, f32, usize) {
+        let s = self.s;
+        let inner = self.inner(w);
+        let mut blocks = Vec::new();
+        let item = self.agent_line(a, link, inner, CARD_PAD * s);
+        let mut y = item.rect.y + item.rect.h;
+        blocks.push(item);
+        if let Some(goal) = goal {
+            let item = self.goal_line(a, goal, inner, y);
+            y += item.rect.h;
+            blocks.push(item);
+        }
+        let (items, hidden) = self.event_rows(a, inner, y);
+        if let Some(last) = items.last() {
+            y = last.rect.y + last.rect.h;
+        }
+        blocks.extend(items);
+        let edge = if a.focused {
+            theme().accent
+        } else {
+            theme().band
+        };
+        let (items, h) = self.panel(blocks, y, edge, inner);
+        (items, h, hidden)
+    }
+
+    /// Where a card's panel and text go at width `w`.
+    fn inner(&self, w: f32) -> Inner {
+        let s = self.s;
+        let panel_x = PAD * s;
+        let panel_w = (w - 2.0 * PAD * s).max(0.0);
+        Inner {
+            panel_x,
+            panel_w,
+            x: panel_x + (EDGE + CARD_PAD) * s,
+            w: (panel_w - (EDGE + 2.0 * CARD_PAD) * s).max(0.0),
+        }
+    }
+
+    /// A card's panel around `blocks`, which end at `end` (2.1 item 5): its
+    /// shadow, panel and coloured edge first, then the blocks; and the
+    /// card's height, the gap under it included.
+    fn panel(&self, blocks: Vec<Item>, end: f32, edge: [f32; 4], inner: Inner) -> (Vec<Item>, f32) {
+        let s = self.s;
+        let h = end + CARD_PAD * s;
+        let (x, w) = (inner.panel_x, inner.panel_w);
+        let mut items = vec![Item {
+            rect: Rect::new(x, 0.0, w, h),
+            fills: vec![
+                (
+                    Rect::new(x + 2.0 * s, 3.0 * s, w, h),
+                    theme().shadow,
+                    CARD_RADIUS * s,
+                ),
+                (Rect::new(x, 0.0, w, h), theme().card, CARD_RADIUS * s),
+                (Rect::new(x, 0.0, EDGE * s, h), edge, 2.0 * s),
+            ],
+            ..Default::default()
+        }];
+        items.extend(blocks);
+        (items, h + CARD_GAP * s)
+    }
+
+    /// A heading's line across the list: `text` at `pt` points, wrapped.
+    fn line(&self, text: &str, pt: f32, colour: [f32; 4], w: f32) -> Item {
+        let s = self.s;
+        let px = pt * s;
+        let pad = (LINE_H * s - line_h(px)).max(0.0) * 0.5;
+        let mut y = pad;
+        let mut texts = Vec::new();
+        for l in crate::agent::wrap_hard(text, crate::agent::columns(w - 2.0 * PAD * s, px)) {
+            texts.push((l, [PAD * s, y], px, colour));
+            y += line_h(px);
+        }
+        Item {
+            rect: Rect::new(0.0, 0.0, w, y + pad),
+            texts,
+            ..Default::default()
+        }
     }
 
     /// The identities of a group's event rows now.
@@ -843,7 +1108,7 @@ impl PlanList {
     /// The refresh's answer came: its line goes.
     pub fn refreshed(&mut self) {
         if self.refreshing.take().is_some() {
-            self.relayout();
+            self.rebuild();
         }
     }
 
@@ -867,20 +1132,21 @@ impl PlanList {
         self.relayout();
     }
 
-    fn header(&self, g: &PlanGroup, y: f32, w: f32) -> Item {
+    /// A plan card's header at `y` (plan 20261116_02, 2.1 item 2): ☑, its
+    /// title wrapped and its marks after the title's last line, the
+    /// waiting marks and the task's glyph at the right, then its stage line
+    /// wrapped under the title. A tap on it, its glyph aside, opens its
+    /// agent, or with none folds it.
+    fn header(&self, g: &PlanGroup, inner: Inner, y: f32) -> Item {
         let s = self.s;
-        let h = HEADER_H * s;
-        let rect = Rect::new(0.0, y, w, h);
+        let (title_px, dim_px) = (TITLE_PT * s, DIM_PT * s);
         let mut texts = Vec::new();
-        let mut fills = vec![(
-            Rect::new(0.0, y + h - 1.0 * s, w, 1.0 * s),
-            theme().band,
-            0.0,
-        )];
+        let mut fills = Vec::new();
         let mut hits = Vec::new();
         let key = g.plan.as_ref().map_or(String::new(), |p| p.path.clone());
+        let right = inner.x + inner.w;
         let glyph = g.plan.as_ref().filter(|p| p.task).map(|p| {
-            let r = Rect::new(w - (GLYPH_W + PAD) * s, y + 6.0 * s, GLYPH_W * s, 28.0 * s);
+            let r = Rect::new(right - GLYPH_W * s, y, GLYPH_W * s, 28.0 * s);
             (r, p.autocontinue, p.path.clone())
         });
         // A plan's row starts with ☑, and its title ends in ↻ while its
@@ -891,13 +1157,16 @@ impl PlanList {
             .as_ref()
             .map(|p| plan_marks(p, g))
             .unwrap_or_default();
-        let lead = if g.plan.is_some() { KIND_W * s } else { 0.0 };
-        let title_w = w
-            - 2.0 * PAD * s
+        let lead = KIND_W * s;
+        // The waiting marks: amber confirmations, blue questions.
+        let (confirms, questions) = self.waiting(g);
+        let waiting = usize::from(confirms > 0) + usize::from(questions > 0);
+        let glyph_w = glyph.as_ref().map_or(0.0, |(r, _, _)| r.w + 8.0 * s);
+        let title_w = inner.w
             - lead
             - marks.len() as f32 * (TITLE_PT + MARK_GAP) * s
-            - glyph.as_ref().map_or(0.0, |(r, _, _)| r.w + 8.0 * s)
-            - 48.0 * s;
+            - glyph_w
+            - waiting as f32 * 22.0 * s;
         let title = match &g.plan {
             Some(p) => p
                 .title
@@ -905,65 +1174,66 @@ impl PlanList {
                 .unwrap_or_else(|| p.path.rsplit('/').next().unwrap_or("").to_string()),
             None => copy::TASKS_NOT_ON_A_PLAN.text.to_string(),
         };
-        let mut glyphs = Vec::new();
-        if g.plan.is_some() {
-            glyphs.push(Glyph {
-                text: Kind::Plan.glyph().to_string(),
-                at: [PAD * s, y + 4.0 * s],
-                px: TITLE_PT * s,
-                colour: theme().fg,
-                after: None,
-                // An agent on it still producing (2.2 item 5).
-                spin: g.agents.iter().any(|(a, _)| agent_works(a)),
-            });
+        let mut glyphs = vec![Glyph {
+            text: Kind::Plan.glyph().to_string(),
+            at: [inner.x, y],
+            px: title_px,
+            colour: theme().fg,
+            after: None,
+            // An agent on it still producing (2.2 item 5).
+            spin: g.agents.iter().any(|(a, _)| agent_works(a)),
+        }];
+        let mut ty = y;
+        let mut last = (0, y);
+        for line in crate::agent::wrap_hard(&title, crate::agent::columns(title_w, title_px)) {
+            last = (texts.len(), ty);
+            texts.push((line, [inner.x + lead, ty], title_px, theme().fg));
+            ty += line_h(title_px);
         }
-        texts.push((
-            ellipsis(&title, title_w, TITLE_PT * s),
-            [PAD * s + lead, y + 4.0 * s],
-            TITLE_PT * s,
-            theme().fg,
-        ));
         let mut after = String::new();
         for k in marks {
             glyphs.push(Glyph {
                 text: format!("{after}{}", k.glyph()),
-                at: [PAD * s + lead, y + 4.0 * s],
-                px: TITLE_PT * s,
+                at: [inner.x + lead, last.1],
+                px: title_px,
                 colour: theme().fg,
-                after: Some(0),
+                after: Some(last.0),
                 spin: false,
             });
             // A second mark after the first, a cell on.
             after.push(' ');
             after.push(' ');
         }
-        // The waiting marks: amber confirmations, blue questions.
-        let (confirms, questions) = self.waiting(g);
-        let mut mx = w - PAD * s - glyph.as_ref().map_or(0.0, |(r, _, _)| r.w + 8.0 * s);
+        let mut mx = right - glyph_w;
         for (n, colour) in [(questions, theme().question), (confirms, theme().accent)] {
             if n > 0 {
                 mx -= 22.0 * s;
                 fills.push((
-                    Rect::new(mx, y + 8.0 * s, 18.0 * s, 18.0 * s),
+                    Rect::new(mx, y + 4.0 * s, 18.0 * s, 18.0 * s),
                     colour,
                     9.0 * s,
                 ));
                 texts.push((
                     n.to_string(),
-                    [mx + 5.0 * s, y + 9.0 * s],
-                    DIM_PT * s,
+                    [mx + 5.0 * s, y + 5.0 * s],
+                    dim_px,
                     theme().bg,
                 ));
             }
         }
         if let Some(p) = &g.plan {
-            texts.push((
-                header_line(p, g),
-                [PAD * s + lead, y + 22.0 * s],
-                DIM_PT * s,
-                header_colour(p),
-            ));
+            let line = header_line(p, g);
+            if !line.is_empty() {
+                ty += 2.0 * s;
+                let cols = crate::agent::columns(inner.w - lead, dim_px);
+                for l in crate::agent::wrap_hard(&line, cols) {
+                    texts.push((l, [inner.x + lead, ty], dim_px, header_colour(p)));
+                    ty += line_h(dim_px);
+                }
+            }
         }
+        let mut bottom = ty;
+        let mut tap_w = inner.panel_w;
         if let Some((r, on, path)) = glyph {
             fills.push((r, if on { theme().green } else { theme().band }, 14.0 * s));
             let label = if on {
@@ -974,25 +1244,31 @@ impl PlanList {
             texts.push((
                 label.to_string(),
                 [r.x + 10.0 * s, r.y + 6.0 * s],
-                DIM_PT * s,
+                dim_px,
                 theme().fg,
             ));
             hits.push((r, ListHit::Autocontinue { path, on: !on }));
+            bottom = bottom.max(r.y + r.h);
+            // The row's tap stops short of the glyph's column.
+            tap_w = r.x - 4.0 * s - inner.panel_x;
         }
+        let bottom = bottom + 4.0 * s;
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, bottom - y);
         // A plan's row opens its agent's view (the 01:52 EST amendment,
-        // item 3); one with no agent, and Not on a plan, fold.
+        // item 3); one with no agent folds.
         let open = g
             .plan
             .as_ref()
             .and(g.agents.first())
             .map(|(a, _)| ListHit::Agent(a.pane_id.clone()));
-        hits.push((rect, open.unwrap_or(ListHit::Fold(key))));
+        let tap = Rect::new(inner.panel_x, y, tap_w, rect.h);
         let hide = g.plan.as_ref().map(|p| Hide::Task(p.path.clone()));
         Item {
             rect,
             texts,
             fills,
             hits,
+            taps: vec![(tap, open.unwrap_or(ListHit::Fold(key)))],
             key: hide,
             glyphs,
             ..Default::default()
@@ -1019,14 +1295,18 @@ impl PlanList {
         // The drawn chevron, right while folded and down while open (2.4).
         let open = !self.folded.contains(key);
         let mut chevrons = vec![([PAD * s + 6.0 * s, y + h * 0.5], open, theme().accent)];
-        let mut hits = vec![(rect, ListHit::Fold(key.to_string()))];
         // The arrow at the right edge, the right-pointing chevron in the
         // secondary ink, with the right ARROW_W of the row its own: it
-        // opens the project's main agent (2.5); none without an agent.
+        // opens the project's main agent (2.5); none without an agent. The
+        // fold's tap is the rest of the row.
         let arrow_w = if main.is_some() { ARROW_W * s } else { 0.0 };
+        let mut taps = vec![(
+            Rect::new(0.0, y, w - arrow_w, h),
+            ListHit::Fold(key.to_string()),
+        )];
         if let Some(pane) = main {
             chevrons.push(([w - PAD * s - 6.0 * s, y + h * 0.5], false, theme().dim));
-            hits.push((
+            taps.push((
                 Rect::new(w - ARROW_W * s, y, ARROW_W * s, h),
                 ListHit::Agent(pane),
             ));
@@ -1044,23 +1324,23 @@ impl PlanList {
                 theme().accent,
             )],
             fills: vec![(Rect::new(0.0, y, w, h), theme().card, 0.0)],
-            hits,
+            taps,
             key: None,
             chevrons,
             ..Default::default()
         }
     }
 
-    /// A plan's running subagents, one line each, under its row.
+    /// A plan's subagents that `keep` takes, one line each, at `y`.
     fn subagent_lines(
         &self,
         g: &PlanGroup,
+        inner: Inner,
         y: f32,
-        w: f32,
         keep: impl Fn(&ChildInfo) -> bool,
     ) -> Item {
         let s = self.s;
-        let x = (PAD + INDENT) * s;
+        let x = inner.x;
         let mut texts = Vec::new();
         let mut glyphs = Vec::new();
         let mut at = y;
@@ -1077,7 +1357,7 @@ impl PlanList {
                     spin: child_works(c),
                 });
                 texts.push((
-                    ellipsis(&c.short, w - x - KIND_W * s - PAD * s, LINE_PT * s),
+                    ellipsis(&c.short, inner.w - KIND_W * s, LINE_PT * s),
                     [x + KIND_W * s, at + 2.0 * s],
                     LINE_PT * s,
                     theme().fg,
@@ -1086,37 +1366,35 @@ impl PlanList {
             }
         }
         Item {
-            rect: Rect::new(0.0, y, w, at - y),
+            rect: Rect::new(inner.panel_x, y, inner.panel_w, at - y),
             texts,
-            fills: Vec::new(),
-            hits: Vec::new(),
-            key: None,
             glyphs,
             ..Default::default()
         }
     }
 
     /// An agent's own goal that names no plan (2.1 item 2): ◎ and the
-    /// goal cut to one line, the spinner while its agent works; a tap
+    /// goal's first line wrapped, the spinner while its agent works; a tap
     /// opens the agent.
-    fn goal_line(&self, a: &AgentInfo, goal: &str, y: f32, w: f32) -> Item {
+    fn goal_line(&self, a: &AgentInfo, goal: &str, inner: Inner, y: f32) -> Item {
         let s = self.s;
-        let h = SUBAGENT_H * s + 4.0 * s;
-        let rect = Rect::new(0.0, y, w, h);
-        let x = PAD * s;
+        let px = LINE_PT * s;
+        let x = inner.x;
+        let mut texts = Vec::new();
+        let mut ty = y + 2.0 * s;
+        for l in crate::agent::wrap_hard(goal, crate::agent::columns(inner.w - KIND_W * s, px)) {
+            texts.push((l, [x + KIND_W * s, ty], px, theme().fg));
+            ty += line_h(px);
+        }
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, ty + 2.0 * s - y);
         Item {
             rect,
-            texts: vec![(
-                ellipsis(goal, w - x - KIND_W * s - PAD * s, LINE_PT * s),
-                [x + KIND_W * s, y + 4.0 * s],
-                LINE_PT * s,
-                theme().fg,
-            )],
-            hits: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
+            texts,
+            taps: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
             glyphs: vec![Glyph {
                 text: Kind::Goal.glyph().to_string(),
-                at: [x, y + 4.0 * s],
-                px: LINE_PT * s,
+                at: [x, y + 2.0 * s],
+                px,
                 colour: theme().fg,
                 after: None,
                 spin: agent_works(a),
@@ -1164,8 +1442,32 @@ impl PlanList {
                 DIM_PT * s,
                 theme().dim,
             )],
-            hits: vec![(rect, ListHit::Fold(key.to_string()))],
+            taps: vec![(rect, ListHit::Fold(key.to_string()))],
             chevrons: vec![([PAD * s + 6.0 * s, y + h * 0.5], open, theme().dim)],
+            ..Default::default()
+        }
+    }
+
+    /// A card's section's fold row at `y` (plan 20261116_02, 2.1 item 2):
+    /// *N inactive* and its chevron, right while closed; a tap opens and
+    /// closes it.
+    fn section_line(&self, n: usize, key: &str, open: bool, inner: Inner, y: f32) -> Item {
+        let s = self.s;
+        let h = 24.0 * s;
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, h);
+        Item {
+            rect,
+            texts: vec![(
+                copy::TASKS_INACTIVE
+                    .fill(None, &[("n", &n.to_string())])
+                    .trim()
+                    .to_string(),
+                [inner.x + CHEVRON_W * s, y + (h - line_h(DIM_PT * s)) * 0.5],
+                DIM_PT * s,
+                theme().dim,
+            )],
+            taps: vec![(rect, ListHit::Fold(key.to_string()))],
+            chevrons: vec![([inner.x + 6.0 * s, y + h * 0.5], open, theme().dim)],
             ..Default::default()
         }
     }
@@ -1240,7 +1542,13 @@ impl PlanList {
         (confirms, questions)
     }
 
-    fn agent_line(&self, a: &AgentInfo, link: Option<&PolicyAgentLink>, y: f32, w: f32) -> Item {
+    fn agent_line(
+        &self,
+        a: &AgentInfo,
+        link: Option<&PolicyAgentLink>,
+        inner: Inner,
+        y: f32,
+    ) -> Item {
         let s = self.s;
         let running: Vec<String> = a
             .children
@@ -1248,9 +1556,8 @@ impl PlanList {
             .filter(|c| !c.finished)
             .map(|c| c.short.clone())
             .collect();
-        let h = (AGENT_H + CHILD_H * running.len() as f32) * s;
-        let rect = Rect::new(0.0, y, w, h);
-        let x = (PAD + INDENT) * s;
+        let x = inner.x + KIND_W * s;
+        let text_w = inner.w - KIND_W * s;
         let mut name = a.name.clone().unwrap_or_else(|| a.agent.clone());
         let branch = link
             .and_then(|l| l.worktree.as_ref())
@@ -1263,12 +1570,14 @@ impl PlanList {
         if let Some(b) = branch {
             name = format!("{name} \u{b7} {b}");
         }
+        let mut ty = y;
         let mut texts = vec![(
-            ellipsis(&name, w - x - PAD * s, LINE_PT * s),
-            [x, y + 4.0 * s],
+            ellipsis(&name, text_w, LINE_PT * s),
+            [x, ty],
             LINE_PT * s,
             theme().fg,
         )];
+        ty += line_h(LINE_PT * s) + 2.0 * s;
         let mut second = turn_word(a);
         if let Some(n) = a.subagents_running.filter(|n| *n > 0) {
             second.push_str(&format!(" \u{b7} {n} running"));
@@ -1280,37 +1589,27 @@ impl PlanList {
                 self.decision_line(d)
             ));
         }
-        texts.push((
-            ellipsis(&second, w - x - PAD * s, DIM_PT * s),
-            [x, y + 22.0 * s],
-            DIM_PT * s,
-            theme().dim,
-        ));
-        for (i, c) in running.iter().enumerate() {
+        let cols = crate::agent::columns(text_w, DIM_PT * s);
+        for l in crate::agent::wrap_hard(&second, cols) {
+            texts.push((l, [x, ty], DIM_PT * s, theme().dim));
+            ty += line_h(DIM_PT * s);
+        }
+        for c in &running {
             texts.push((
-                c.clone(),
-                [
-                    x + INDENT * s,
-                    y + (AGENT_H + CHILD_H * i as f32) * s - 4.0 * s,
-                ],
+                ellipsis(c, text_w - INDENT * s, DIM_PT * s),
+                [x + INDENT * s, ty],
                 DIM_PT * s,
                 theme().dim,
             ));
+            ty += CHILD_H * s;
         }
-        let mut fills = Vec::new();
-        if a.focused {
-            fills.push((
-                Rect::new(PAD * s, y + 4.0 * s, 3.0 * s, h - 8.0 * s),
-                theme().accent,
-                1.5 * s,
-            ));
-        }
-        // An agent with no kind of its own spins in its indent while it
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, ty + 4.0 * s - y);
+        // An agent with no kind of its own spins in its lead while it
         // works (2.2 item 5).
         let glyphs = if agent_works(a) {
             vec![Glyph {
                 text: String::new(),
-                at: [PAD * s + 5.0 * s, y + 4.0 * s],
+                at: [inner.x, y],
                 px: LINE_PT * s,
                 colour: theme().fg,
                 after: None,
@@ -1322,8 +1621,7 @@ impl PlanList {
         Item {
             rect,
             texts,
-            fills,
-            hits: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
+            taps: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
             key: None,
             glyphs,
             ..Default::default()
@@ -1344,9 +1642,13 @@ impl PlanList {
         line
     }
 
-    fn event_rows(&self, a: &AgentInfo, mut y: f32, w: f32) -> Vec<Item> {
+    /// `a`'s events and its open question from `y` down, oldest first,
+    /// each a section of the card (plan 20261116_02, 2.2 item 3): its time,
+    /// its text wrapped, then its buttons under the text, the section
+    /// owning the whole span; and how many were left out, swiped away.
+    fn event_rows(&self, a: &AgentInfo, inner: Inner, mut y: f32) -> (Vec<Item>, usize) {
         let s = self.s;
-        let x = (PAD + 2.0 * INDENT) * s;
+        let x = inner.x;
         let mut rows: Vec<RowSpec> = Vec::new();
         let mut kept: Vec<&Event> = self
             .events
@@ -1469,20 +1771,23 @@ impl PlanList {
             ));
         }
         let mut out = Vec::new();
+        let mut hidden = 0;
+        let px = DIM_PT * s;
+        let (bw, bh, gap) = (BUTTON_W * s, BUTTON_H * s, BUTTON_GAP * s);
         for (time, daemon_time, text, colour, buttons, key) in rows {
-            let h = if buttons.is_empty() {
-                24.0 * s
-            } else {
-                EVENT_H * s + 4.0 * s
-            };
-            let rect = Rect::new(0.0, y, w, h);
+            if self.hidden_events.contains(&key) {
+                hidden += 1;
+                continue;
+            }
+            let top = y;
+            let mut ty = top + 4.0 * s;
             let mut texts = Vec::new();
             let lead = match &time {
                 Some(t) => {
                     texts.push((
                         t.clone(),
-                        [x, y + 4.0 * s],
-                        DIM_PT * s,
+                        [x, ty],
+                        px,
                         if daemon_time {
                             theme().dim
                         } else {
@@ -1493,60 +1798,66 @@ impl PlanList {
                 }
                 None => 0.0,
             };
-            texts.push((
-                ellipsis(&text, w - x - lead - PAD * s, DIM_PT * s),
-                [x + lead, y + 4.0 * s],
-                DIM_PT * s,
-                colour,
-            ));
+            let cols = crate::agent::columns(inner.w - lead, px);
+            for l in crate::agent::wrap_hard(&text, cols) {
+                texts.push((l, [x + lead, ty], px, colour));
+                ty += line_h(px);
+            }
             let mut fills = Vec::new();
             let mut hits = Vec::new();
-            let mut bx = x;
+            let mut end = ty;
+            // The buttons after the text, wrapping to a new row when the
+            // card is too narrow for the next.
+            let (mut bx, mut by) = (x, ty + gap);
             for (label, hit) in buttons {
-                let r = Rect::new(bx, y + 18.0 * s, BUTTON_W * s, BUTTON_H * s * 0.8);
+                if bx > x && bx + bw > x + inner.w {
+                    bx = x;
+                    by += bh + gap;
+                }
+                let r = Rect::new(bx, by, bw, bh);
                 let dim = press_key(&hit).is_some_and(|k| self.pressed.contains(&k));
-                fills.push((r, if dim { theme().band } else { theme().card }, 8.0 * s));
+                fills.push((r, if dim { theme().bg } else { theme().band }, 8.0 * s));
                 texts.push((
                     label,
-                    [r.x + 12.0 * s, r.y + 7.0 * s],
+                    [r.x + 12.0 * s, r.y + (bh - line_h(LINE_PT * s)) * 0.5],
                     LINE_PT * s,
                     if dim { theme().dim } else { theme().fg },
                 ));
                 hits.push((r, hit));
-                bx += (BUTTON_W + 8.0) * s;
+                bx += bw + gap;
+                end = by + bh;
             }
+            let end = end + 4.0 * s;
             out.push(Item {
-                rect,
+                rect: Rect::new(inner.panel_x, top, inner.panel_w, end - top),
                 texts,
                 fills,
                 hits,
                 key: Some(Hide::Event(key)),
                 ..Default::default()
             });
-            y += h;
+            y = end;
         }
-        out
+        (out, hidden)
     }
 
-    /// The hit at `(x, y)` on the screen: a button before its row.
+    /// The hit at `(x, y)` on the screen: in the card there, a button
+    /// before its row's tap (plan 20261116_02, 2.1 item 3).
     pub fn hit_at(&self, x: f32, y: f32) -> Option<ListHit> {
+        let (card, cy) = self.card_at(x, y)?;
+        card.hit_at([x, cy])
+    }
+
+    /// The card at `(x, y)` on the screen, and `y` in its coordinates.
+    fn card_at(&self, x: f32, y: f32) -> Option<(&Card, f32)> {
         if !self.viewport.contains([x, y]) {
             return None;
         }
         let cy = y - self.viewport.y + self.scroll.offset();
-        for item in &self.items {
-            if item.rect.contains([x, cy]) {
-                // The smallest area first: a button over its row.
-                let mut hits: Vec<&(Rect, ListHit)> = item
-                    .hits
-                    .iter()
-                    .filter(|(r, _)| r.contains([x, cy]))
-                    .collect();
-                hits.sort_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)));
-                return hits.first().map(|(_, h)| h.clone());
-            }
-        }
-        None
+        let i = self.tops.partition_point(|&t| t <= cy).checked_sub(1)?;
+        let card = self.cache.get(self.order.get(i)?)?;
+        let local = cy - self.tops[i];
+        (local < card.height).then_some((card, local))
     }
 
     /// A touch: a drag scrolls; a pull down from the top past
@@ -1582,10 +1893,10 @@ impl PlanList {
                 if g.at_top && self.refreshing.is_none() && dy > 0.0 && dy > dx.abs() {
                     g.pulling = true;
                     self.pull = (dy * PULL_RESIST).min(PULL_MAX * s);
-                    self.relayout();
+                    self.rebuild();
                 } else if g.pulling {
                     self.pull = 0.0;
-                    self.relayout();
+                    self.rebuild();
                 }
                 self.gesture = Some(g);
                 None
@@ -1598,7 +1909,7 @@ impl PlanList {
                     if armed {
                         self.refreshing = Some(Duration::ZERO);
                     }
-                    self.relayout();
+                    self.rebuild();
                     return armed.then_some(ListHit::Refresh);
                 }
                 if phase == TouchPhase::Ended && dx.abs() >= SWIPE * s && dx.abs() > 2.0 * dy.abs()
@@ -1624,10 +1935,22 @@ impl PlanList {
                 let hit = self.hit_at(x, y)?;
                 match &hit {
                     ListHit::Fold(key) => {
-                        if !self.folded.remove(key) {
-                            self.folded.insert(key.clone());
+                        // A project's inactive tasks, a card's section, or
+                        // a fold.
+                        let set = if let Some(root) = key.strip_prefix("inactive:") {
+                            (&mut self.disclosed, root.to_string())
+                        } else if key.starts_with(SECTION) {
+                            (&mut self.expanded, key.clone())
+                        } else {
+                            (&mut self.folded, key.clone())
+                        };
+                        if !set.0.remove(&set.1) {
+                            set.0.insert(set.1);
                         }
-                        self.relayout();
+                        // Only the card the tap is on is laid out again;
+                        // the ones after it move.
+                        self.cache.retain(|_, c| !c.has_tap(&hit));
+                        self.rebuild();
                     }
                     ListHit::ShowHidden => {
                         self.hidden_events.clear();
@@ -1644,10 +1967,11 @@ impl PlanList {
 
     /// What a swipe starting at `(x, y)` on the screen hides.
     fn key_at(&self, x: f32, y: f32) -> Option<Hide> {
-        let cy = y - self.viewport.y + self.scroll.offset();
-        self.items
+        let (card, cy) = self.card_at(x, y)?;
+        card.items
             .iter()
-            .find(|i| i.rect.contains([x, cy]))
+            .filter(|i| i.key.is_some() && i.rect.contains([x, cy]))
+            .min_by(|a, b| (a.rect.w * a.rect.h).total_cmp(&(b.rect.w * b.rect.h)))
             .and_then(|i| i.key.clone())
     }
 
@@ -1663,8 +1987,8 @@ impl PlanList {
                 .iter()
                 .map(|p| p.key().to_string())
                 .collect();
-            if order != self.order {
-                self.relayout();
+            if order != self.projects_order {
+                self.rebuild();
                 cleared = true;
             }
         }
@@ -1673,7 +1997,7 @@ impl PlanList {
             *t += dt;
             if *t >= REFRESH_MAX {
                 self.refreshing = None;
-                self.relayout();
+                self.rebuild();
                 cleared = true;
             }
         }
@@ -1684,76 +2008,82 @@ impl PlanList {
         moved
     }
 
-    /// Draws the list; its glyphs in the terminal face when it is given
-    /// (2.1), else in the context's font.
+    /// Draws the list, clipped to its viewport: the cards that meet it,
+    /// each at its top less the scroll; its glyphs in the terminal face
+    /// when it is given (2.1), else in the context's font.
     pub fn draw(&self, list: &mut DrawList, ctx: &DrawContext, term: Option<&Terminal>) {
         let s = self.s;
-        let top = self.viewport.y - self.scroll.offset();
-        let (vy, vh) = (self.viewport.y, self.viewport.h);
-        for item in &self.items {
-            let r = item.rect;
-            if r.y + top + r.h < vy || r.y + top > vy + vh {
-                continue;
-            }
-            for (f, colour, radius) in &item.fills {
-                fill(list, Rect::new(f.x, f.y + top, f.w, f.h), *colour, *radius);
-            }
-            for (text, at, px, colour) in &item.texts {
-                let ty = at[1] + top;
-                if ty < vy - line_h(*px) * 0.5 || ty > vy + vh {
+        let v = self.viewport;
+        list.push_clip([v.x, v.y], [v.w, v.h]);
+        for (card, top) in self.visible() {
+            for item in &card.items {
+                let r = item.rect;
+                if r.y + top + r.h < v.y || r.y + top > v.y + v.h {
                     continue;
                 }
-                ctx.draw_text(list, text, [at[0], ty], *px, *colour);
-            }
-            for g in &item.glyphs {
-                let ty = g.at[1] + top;
-                if ty < vy - line_h(g.px) * 0.5 || ty > vy + vh {
-                    continue;
+                for (f, colour, radius) in &item.fills {
+                    fill(list, Rect::new(f.x, f.y + top, f.w, f.h), *colour, *radius);
                 }
-                let x = match g.after.and_then(|i| item.texts.get(i)) {
-                    Some((text, at, px, _)) => at[0] + ctx.text_advance(text, *px) + MARK_GAP * s,
-                    None => g.at[0],
-                };
-                let text = if g.spin {
-                    crate::drawer::spinner::glyph_at(self.clock).to_string()
-                } else {
-                    g.text.clone()
-                };
-                let row = Row {
-                    text,
-                    x: 0.0,
-                    y: 0.0,
-                    px: g.px,
-                    color: g.colour,
-                    mono: true,
-                };
-                // The face's line sits as the text's does.
-                let dy = (line_h(g.px) - term_h(g.px)) * 0.5;
-                let dy = if term.is_some() { dy } else { 0.0 };
-                draw_row(list, ctx, term, &row, [x, ty + dy]);
-            }
-            for (at, open, colour) in &item.chevrons {
-                let c = [at[0], at[1] + top];
-                if c[1] < vy || c[1] > vy + vh {
-                    continue;
+                for (text, at, px, colour) in &item.texts {
+                    let ty = at[1] + top;
+                    if ty + line_h(*px) < v.y || ty > v.y + v.h {
+                        continue;
+                    }
+                    ctx.draw_text(list, text, [at[0], ty], *px, *colour);
                 }
-                draw_chevron(list, c, *open, s, *colour);
+                for g in &item.glyphs {
+                    let ty = g.at[1] + top;
+                    if ty + line_h(g.px) < v.y || ty > v.y + v.h {
+                        continue;
+                    }
+                    let x = match g.after.and_then(|i| item.texts.get(i)) {
+                        Some((text, at, px, _)) => {
+                            at[0] + ctx.text_advance(text, *px) + MARK_GAP * s
+                        }
+                        None => g.at[0],
+                    };
+                    let text = if g.spin {
+                        crate::drawer::spinner::glyph_at(self.clock).to_string()
+                    } else {
+                        g.text.clone()
+                    };
+                    let row = Row {
+                        text,
+                        x: 0.0,
+                        y: 0.0,
+                        px: g.px,
+                        color: g.colour,
+                        mono: true,
+                    };
+                    // The face's line sits as the text's does.
+                    let dy = (line_h(g.px) - term_h(g.px)) * 0.5;
+                    let dy = if term.is_some() { dy } else { 0.0 };
+                    draw_row(list, ctx, term, &row, [x, ty + dy]);
+                }
+                for (at, open, colour) in &item.chevrons {
+                    let c = [at[0], at[1] + top];
+                    if c[1] < v.y || c[1] > v.y + v.h {
+                        continue;
+                    }
+                    draw_chevron(list, c, *open, s, *colour);
+                }
             }
         }
+        list.push_clip_end();
     }
 
     /// The texts laid out, top to bottom (tests).
     pub fn texts(&self) -> Vec<String> {
-        self.items
-            .iter()
+        self.ribbon()
+            .flat_map(|(c, _)| c.items.iter())
             .flat_map(|i| i.texts.iter().map(|t| t.0.clone()))
             .collect()
     }
 
     /// The glyphs laid out, top to bottom (tests).
     pub fn glyphs(&self) -> Vec<String> {
-        self.items
-            .iter()
+        self.ribbon()
+            .flat_map(|(c, _)| c.items.iter())
             .flat_map(|i| {
                 i.glyphs.iter().map(|g| {
                     if g.spin {
@@ -1768,23 +2098,37 @@ impl PlanList {
 
     /// The chevrons laid out, top to bottom: open (down) or not (tests).
     pub fn chevrons(&self) -> Vec<bool> {
-        self.items
-            .iter()
+        self.ribbon()
+            .flat_map(|(c, _)| c.items.iter())
             .flat_map(|i| i.chevrons.iter().map(|c| c.1))
             .collect()
     }
 
-    /// Where each hit is, on the screen (tests).
+    /// The controls that take taps, on the screen: of each card that
+    /// meets the viewport, its buttons, then its rows' taps, each only
+    /// where it meets the viewport (plan 20261116_02, 2.1 item 3).
     pub fn hits(&self) -> Vec<(Rect, ListHit)> {
-        let top = self.viewport.y - self.scroll.offset();
-        self.items
-            .iter()
-            .flat_map(|i| {
-                i.hits
+        let v = self.viewport;
+        let mut out = Vec::new();
+        for (card, top) in self.visible() {
+            let on_screen = |(r, h): &(Rect, ListHit)| {
+                let r = Rect::new(r.x, r.y + top, r.w, r.h);
+                meets(r, v).then(|| (r, h.clone()))
+            };
+            out.extend(
+                card.items
                     .iter()
-                    .map(move |(r, h)| (Rect::new(r.x, r.y + top, r.w, r.h), h.clone()))
-            })
-            .collect()
+                    .flat_map(|i| &i.hits)
+                    .filter_map(on_screen),
+            );
+            out.extend(
+                card.items
+                    .iter()
+                    .flat_map(|i| &i.taps)
+                    .filter_map(on_screen),
+            );
+        }
+        out
     }
 
     pub fn take_dirty(&mut self) -> bool {
@@ -1990,21 +2334,6 @@ fn header_colour(p: &PolicyPlanGroup) -> [f32; 4] {
     }
 }
 
-/// A unit's items, laid out from 0 down, moved to start at `y` and added
-/// to `items`; the y after the unit. Each item already carries its place
-/// in the unit, so all of them move by the unit's start, not by a running
-/// sum (which drew every row after a unit's first one row too low, over
-/// the next unit).
-fn place(list: &mut Vec<Item>, y: f32, items: &mut Vec<Item>) -> f32 {
-    let mut end = y;
-    for mut item in list.drain(..) {
-        item.shift(y);
-        end = end.max(item.rect.y + item.rect.h);
-        items.push(item);
-    }
-    end
-}
-
 /// `text` cut with an ellipsis to fit `w` at `px` (an estimate of the
 /// face's advance, as the agent view's columns).
 fn ellipsis(text: &str, w: f32, px: f32) -> String {
@@ -2051,36 +2380,351 @@ mod tests {
         .unwrap()
     }
 
-    /// Every row starts where the one above it ends: no overlaps and no
-    /// gaps, with an agent's question and its buttons under its own row
-    /// (the owner's report of 2026-12-06 20:23 EST).
+    /// Every card starts where the one above it ends, and inside a card
+    /// every block where the one above it ends, its text and controls in
+    /// its own span; no two controls on the screen meet, and a tap at each
+    /// gives it; an agent's question and its buttons come right under the
+    /// block above them (the owner's report of 2026-12-06 20:23 EST; plan
+    /// 20261116_02, 2.1).
     #[test]
     fn rows_are_stacked_without_overlap() {
-        let mut l = list();
-        l.set_overview(Some(overview()), Grouping::ByPlan);
-        let items = &l.items;
-        assert!(items.len() > 3);
-        for pair in items.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            assert!(
-                (b.rect.y - (a.rect.y + a.rect.h)).abs() < 0.01,
-                "{:?} then {:?}: {:?} then {:?}",
-                a.texts.first().map(|t| &t.0),
-                b.texts.first().map(|t| &t.0),
-                a.rect,
-                b.rect
-            );
+        let l = list();
+        assert!(l.order.len() > 3);
+        check_layout(&l);
+        let l = crowded();
+        check_layout(&l);
+        // The asking agent's question sits right under the block above it,
+        // in its plan's card.
+        let (card, _) = card_with(&l, "Shall I go on?");
+        let blocks = blocks(card);
+        let q = blocks
+            .iter()
+            .position(|i| i.texts.iter().any(|t| t.0.contains("Shall I go on?")))
+            .unwrap();
+        let above = blocks[q - 1].rect;
+        assert!((blocks[q].rect.y - (above.y + above.h)).abs() < 0.01);
+    }
+
+    /// The card with a text containing `needle`, and its top.
+    fn card_with<'a>(l: &'a PlanList, needle: &str) -> (&'a Card, f32) {
+        l.ribbon()
+            .find(|(c, _)| {
+                c.items
+                    .iter()
+                    .any(|i| i.texts.iter().any(|t| t.0.contains(needle)))
+            })
+            .unwrap_or_else(|| panic!("no card with {needle}"))
+    }
+
+    /// A card's blocks: what has text or controls (its panel aside).
+    fn blocks(card: &Card) -> Vec<&Item> {
+        card.items
+            .iter()
+            .filter(|i| !i.texts.is_empty() || !i.hits.is_empty() || !i.taps.is_empty())
+            .collect()
+    }
+
+    /// The ribbon's invariants (plan 20261116_02, 2.1): each top the sum
+    /// of the heights above it; in each card, blocks in order, none past
+    /// the card's end, each text line and control inside its block; on the
+    /// screen, controls only where they meet the viewport, no two meeting,
+    /// and a tap at each giving it.
+    fn check_layout(l: &PlanList) {
+        let mut y = 0.0;
+        for (card, top) in l.ribbon() {
+            assert!((top - y).abs() < 0.01, "top {top}, the heights above {y}");
+            y += card.height;
+            let mut end = 0.0f32;
+            for item in blocks(card) {
+                let r = item.rect;
+                assert!(r.y >= end - 0.01, "{:?} starts above {end}", item.texts);
+                assert!(
+                    r.y + r.h <= card.height + 0.01,
+                    "{:?} past its card",
+                    item.texts
+                );
+                end = r.y + r.h;
+                for (t, at, px, _) in &item.texts {
+                    assert!(
+                        at[1] >= r.y - 0.5 && at[1] + line_h(*px) <= r.y + r.h + 0.5,
+                        "{t:?} at {} out of its block {r:?}",
+                        at[1]
+                    );
+                }
+                for (c, h) in item.hits.iter().chain(&item.taps) {
+                    assert!(
+                        c.y >= r.y - 0.01 && c.y + c.h <= r.y + r.h + 0.01,
+                        "{h:?} out of its block"
+                    );
+                }
+            }
         }
-        // The asking agent's question row sits right under its own row.
-        let at = |needle: &str| {
-            items
+        assert!((y - l.height).abs() < 0.01);
+        let v = l.viewport;
+        let hits = l.hits();
+        for (i, (a, ha)) in hits.iter().enumerate() {
+            assert!(meets(*a, v), "{ha:?} off the viewport");
+            for (b, hb) in &hits[i + 1..] {
+                assert!(!meets(*a, *b), "{ha:?} {a:?} meets {hb:?} {b:?}");
+            }
+            let (top, bottom) = (a.y.max(v.y), (a.y + a.h).min(v.y + v.h));
+            let c = [a.x + a.w * 0.5, (top + bottom) * 0.5];
+            assert_eq!(l.hit_at(c[0], c[1]).as_ref(), Some(ha), "at {c:?}");
+        }
+    }
+
+    /// A plan title that wraps.
+    const LONG_TITLE: &str = "Active tasks cards, project history and non-overlapping input \
+        layout, with every section of every card wrapped to the width it has and nothing cut \
+        short at the right edge";
+    /// A command that wraps.
+    const LONG_COMMAND: &str = "please run the whole test suite again with the desktop \
+        features and then report back every failure you see, each with its file and line";
+
+    /// `list` with a long title, a long confirmation on p1, two
+    /// confirmations next to p2's question, and an old subagent of p1's in
+    /// its plan's section.
+    fn crowded() -> PlanList {
+        let mut l = list();
+        let mut o = overview();
+        o.plans[0].title = Some(LONG_TITLE.into());
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let mut agents = l.agents.clone();
+        agents[0].children.push(
+            serde_json::from_value(json!({"id": "a3", "short": "old helper",
+                "description": "z", "finished": true, "last_activity": "2026-11-14T19:00:00Z"}))
+            .unwrap(),
+        );
+        l.set_agents(&agents);
+        l.confirm_opened("p1", 30, LONG_COMMAND, "paired:phone", None);
+        l.confirm_opened("p2", 40, "continue", "plugin:policy", None);
+        l.confirm_opened("p2", 41, "git push", "paired:phone", None);
+        l
+    }
+
+    /// A tap at `c` on the screen.
+    fn tap(l: &mut PlanList, c: [f32; 2]) -> Option<ListHit> {
+        l.touch(31, TouchPhase::Started, c[0], c[1], Duration::ZERO);
+        l.touch(31, TouchPhase::Ended, c[0], c[1], Duration::from_millis(40))
+    }
+
+    /// Plan 20261116_02, 2.1 item 2 and 2.2 item 3: a long title and a long
+    /// request wrap inside their card, whole, and the request's buttons
+    /// come under its last line.
+    #[test]
+    fn long_titles_and_requests_wrap_inside_their_cards() {
+        let l = crowded();
+        check_layout(&l);
+        let (card, _) = card_with(&l, "Active tasks cards");
+        let header = blocks(card)[0];
+        let px = TITLE_PT * l.s;
+        let title: Vec<&str> = header
+            .texts
+            .iter()
+            .filter(|t| t.2 == px && t.3 == theme().fg && t.0.len() > 2)
+            .map(|t| t.0.as_str())
+            .collect();
+        assert!(title.len() > 2, "{title:?}");
+        assert_eq!(title.join(" "), LONG_TITLE, "whole, not cut");
+        assert!(
+            !l.texts().iter().any(|t| t.contains('\u{2026}')),
+            "no ellipsis"
+        );
+        // ↻ follows the title's last line.
+        let mark = header.glyphs.iter().find(|g| g.after.is_some()).unwrap();
+        let last = &header.texts[mark.after.unwrap()];
+        assert_eq!(last.0, *title.last().unwrap());
+        assert_eq!(mark.at[1], last.1[1]);
+        // The long request: several lines, then Approve and Deny under them.
+        let section = card
+            .items
+            .iter()
+            .find(|i| i.texts.iter().any(|t| t.0.contains("please run")))
+            .unwrap();
+        let lines: Vec<&(String, [f32; 2], f32, [f32; 4])> = section
+            .texts
+            .iter()
+            .filter(|t| t.2 == DIM_PT * l.s)
+            .collect();
+        assert!(lines.len() > 1, "{lines:?}");
+        let text_end = lines
+            .iter()
+            .map(|t| t.1[1] + line_h(t.2))
+            .fold(0.0, f32::max);
+        assert_eq!(section.hits.len(), 2);
+        for (r, _) in &section.hits {
+            assert!(r.y >= text_end, "the buttons under the text");
+        }
+        assert!(!meets(section.hits[0].0, section.hits[1].0));
+    }
+
+    /// 2.2 item 3: two requests and a question next to each other are
+    /// three sections, one after another, each owning its text and
+    /// buttons; each button gives its own answer.
+    #[test]
+    fn adjacent_requests_are_separate_sections() {
+        let mut l = crowded();
+        let (card, _) = card_with(&l, "Shall I go on?");
+        let sections: Vec<&Item> = card
+            .items
+            .iter()
+            .filter(|i| matches!(i.key, Some(Hide::Event(_))))
+            .collect();
+        assert_eq!(sections.len(), 3, "two confirmations and the question");
+        for pair in sections.windows(2) {
+            let (a, b) = (pair[0].rect, pair[1].rect);
+            assert!((b.y - (a.y + a.h)).abs() < 0.01, "one after another");
+            assert!(!meets(a, b));
+        }
+        let wanted = [
+            ListHit::Confirm {
+                confirm_id: 40,
+                approve: true,
+            },
+            ListHit::Confirm {
+                confirm_id: 41,
+                approve: false,
+            },
+            ListHit::Answer {
+                pane_id: "p2".into(),
+                yes: true,
+            },
+            ListHit::Answer {
+                pane_id: "p2".into(),
+                yes: false,
+            },
+        ];
+        for hit in wanted {
+            let r = rect_of(&l, &hit);
+            assert_eq!(tap(&mut l, r.center()), Some(hit));
+        }
+        check_layout(&l);
+    }
+
+    /// 2.1 item 4: opening a card's section lays out that card alone; every
+    /// card after it moves down by what it grew, with its controls; closing
+    /// it puts everything back.
+    #[test]
+    fn a_section_opens_and_the_cards_after_it_move_with_their_hits() {
+        let mut l = crowded();
+        let path = "docs/design/20261112_02_A_PLAN.md";
+        let key = format!("{SECTION}{path}");
+        let before = l.hits();
+        let tops = l.tops.clone();
+        let at = l
+            .order
+            .iter()
+            .position(|k| k == &format!("plan:{path}"))
+            .unwrap();
+        assert!(!l.texts().contains(&"old helper".to_string()), "closed");
+        assert!(l.texts().contains(&"1 inactive".to_string()));
+        let fold = rect_of(&l, &ListHit::Fold(key.clone()));
+        let laid = l.layouts;
+        assert_eq!(tap(&mut l, fold.center()), Some(ListHit::Fold(key.clone())));
+        assert_eq!(l.layouts - laid, 1, "only its card is laid out again");
+        assert!(l.texts().contains(&"old helper".to_string()), "open");
+        check_layout(&l);
+        let grew = l.tops[at + 1] - tops[at + 1];
+        assert!(grew > 0.0);
+        for (i, (&old, &new)) in tops.iter().zip(&l.tops).enumerate() {
+            let moved = if i > at { grew } else { 0.0 };
+            assert!((new - old - moved).abs() < 0.01, "card {i}");
+        }
+        // The controls after the section, in its card and in every card
+        // after it, moved with it; those above did not.
+        let section_end = fold.y + fold.h;
+        let after = l.hits();
+        assert_eq!(after.len(), before.len());
+        for ((r, h), (now, x)) in before.iter().zip(&after) {
+            assert_eq!(h, x);
+            let dy = if r.y >= section_end { grew } else { 0.0 };
+            assert!((now.y - r.y - dy).abs() < 0.01, "{h:?}");
+        }
+        // Closed again: as it was.
+        let fold = rect_of(&l, &ListHit::Fold(key.clone()));
+        tap(&mut l, fold.center());
+        assert_eq!(l.hits(), before);
+        assert_eq!(l.tops, tops);
+    }
+
+    /// 2.1 item 4 and its Done when: scrolled to the end, the last card
+    /// ends inside the viewport, above what is under it; scrolling lays
+    /// nothing out; only controls that meet the viewport take taps, and a
+    /// tap at each still gives it.
+    #[test]
+    fn scrolled_to_the_end_the_last_card_is_inside_the_viewport() {
+        let mut l = crowded();
+        let v = Rect::new(0.0, 100.0, 1080.0, 700.0);
+        l.set_viewport(v, 2.0);
+        assert!(l.height > v.h * 1.5, "{}", l.height);
+        check_layout(&l);
+        let laid = l.layouts;
+        for id in 0..6 {
+            drag(
+                &mut l,
+                40 + id,
+                [500.0, v.y + v.h - 20.0],
+                [500.0, v.y + 20.0],
+            );
+            l.tick(Duration::from_secs(5));
+        }
+        assert_eq!(l.layouts, laid, "scrolling lays nothing out");
+        assert!(
+            (l.scroll.offset() - l.scroll.max()).abs() < 0.5,
+            "at the end"
+        );
+        let (last, top) = l.visible().last().unwrap();
+        let end = l.viewport.y - l.scroll.offset() + l.tops.last().unwrap();
+        assert!((top - end).abs() < 0.01, "the ribbon's last card");
+        let bottom = top + last.height;
+        assert!(bottom <= v.y + v.h + 0.5, "{bottom} in {v:?}");
+        assert!(top >= v.y, "the last card whole on the screen");
+        check_layout(&l);
+        // Nothing above the viewport takes a tap.
+        assert_eq!(l.hit_at(500.0, v.y - 1.0), None);
+        assert_eq!(l.hit_at(500.0, v.y + v.h + 1.0), None);
+        let mut dl = DrawList::new();
+        l.draw(&mut dl, &DrawContext::default(), None);
+        assert!(!dl.instances.is_empty());
+    }
+
+    /// A new height keeps every card as laid out; a new width lays every
+    /// one out again, the long title on more lines, and the controls stay
+    /// apart and each where it is.
+    #[test]
+    fn a_viewport_change_keeps_hits_stable() {
+        let mut l = crowded();
+        let lines = |l: &PlanList| {
+            let (card, _) = card_with(l, "Active tasks");
+            blocks(card)[0]
+                .texts
                 .iter()
-                .position(|i| i.texts.iter().any(|t| t.0.contains(needle)))
-                .unwrap_or_else(|| panic!("no row with {needle}"))
+                .filter(|t| t.2 == TITLE_PT * l.s && t.0.len() > 2)
+                .count()
         };
-        let question = at("Shall I go on?");
-        let row = &items[question - 1];
-        assert!((items[question].rect.y - (row.rect.y + row.rect.h)).abs() < 0.01);
+        let wide = lines(&l);
+        let laid = l.layouts;
+        l.set_viewport(Rect::new(0.0, 100.0, 1080.0, 1200.0), 2.0);
+        assert_eq!(l.layouts, laid, "a new height lays nothing out");
+        check_layout(&l);
+        l.set_viewport(Rect::new(0.0, 100.0, 700.0, 1200.0), 2.0);
+        assert_eq!(l.layouts - laid, l.cache.len(), "every card again");
+        assert!(lines(&l) > wide);
+        check_layout(&l);
+        let r = rect_of(
+            &l,
+            &ListHit::Confirm {
+                confirm_id: 41,
+                approve: true,
+            },
+        );
+        assert_eq!(
+            tap(&mut l, r.center()),
+            Some(ListHit::Confirm {
+                confirm_id: 41,
+                approve: true
+            })
+        );
     }
 
     fn list() -> PlanList {
@@ -2119,11 +2763,9 @@ mod tests {
             .hits()
             .into_iter()
             .find(|(_, h)| {
-                matches!(h, ListHit::Fold(k) if k.starts_with("inactive:"))
-                    && !l.folded.contains(match h {
-                        ListHit::Fold(k) => k,
-                        _ => unreachable!(),
-                    })
+                matches!(h, ListHit::Fold(k) if k
+                    .strip_prefix("inactive:")
+                    .is_some_and(|root| !l.disclosed.contains(root)))
             })
             .map(|(r, _)| r)
         {
@@ -2737,11 +3379,8 @@ mod tests {
             .unwrap();
         assert_eq!(arrow.1, ListHit::Agent("p2".into()), "p2 the newest");
         assert_eq!(arrow.0.w, 48.0 * 2.0, "48 pt at scale 2");
-        assert_eq!(
-            arrow.0.x + arrow.0.w,
-            title.x + title.w,
-            "at the right edge"
-        );
+        assert_eq!(arrow.0.x + arrow.0.w, l.viewport().w, "at the right edge");
+        assert_eq!(arrow.0.x, title.x + title.w, "the fold's tap is the rest");
         assert_eq!(arrow.0.h, title.h, "its full height");
         assert_eq!(
             l.chevrons()[..2],
