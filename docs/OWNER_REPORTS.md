@@ -971,3 +971,17 @@ which is why pasting it paired.
 **Status.** A fix is proposed to the owner: the terminal code drawn in
 explicit colours (black on white) whatever the theme, and the scanner
 also trying an inverted frame. Nothing is changed yet.
+
+## 2026-12-06 20:23 EST — Owner: the active tasks screen's question rows overlap
+
+**Report.** On the Mac test build (desktop window), with a screenshot,
+the owner, verbatim: "active tasks screen has the same overlaps as mobile
+device". In the "Not on a plan" group, each asking agent's question line
+("Asking · …") and its Yes and No buttons are drawn one row lower than
+their agent, over the next agent's name and status. The last row's
+buttons cover the last agent's name. The rows are spaced as if the
+question were there, but it is drawn below. The same happens on the
+phone, so it is not specific to the desktop layout.
+
+**Status.** Not investigated yet. The screen is the active tasks cards
+and project history plan's.
