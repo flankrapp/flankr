@@ -165,6 +165,7 @@ impl Default for MockState {
             pane_id: "p1".to_string(),
             terminal_title: Some("claude-worker".to_string()),
             cwd: Some("/Users/tmeade/src/flankr".to_string()),
+            foreground_cwd: None,
             agent_status: Some(AgentStatus::Working),
             focused: true,
             command: Some("cargo build".to_string()),

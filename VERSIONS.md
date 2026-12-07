@@ -1797,3 +1797,12 @@ The active specs and subagents plan, step 3. Additive, a patch under the
 
 - libmorph 0.13.1 → 0.13.2 (compatible) for the `morph` feature, with the
   companion app; the public audio API is unchanged.
+
+## libherdr 0.3.3 — 2026-12-07 (the commit tagged `libherdr-v0.3.3`)
+
+Strictly additive (a field appended to a struct):
+
+- **Added:** `PaneInfo::foreground_cwd: Option<String>`, the working
+  directory of the pane's foreground process as herdr reports it. It
+  differs from `cwd` when the agent has moved, as into a worktree after
+  starting in the repository. Before, it was left in `extra`.

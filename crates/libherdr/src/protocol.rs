@@ -43,6 +43,11 @@ pub struct PaneInfo {
     /// Current working directory of the process running in the pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The working directory of the pane's foreground process, as herdr
+    /// reports it. It differs from `cwd` when the agent has moved, as
+    /// into a worktree after starting in the repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_cwd: Option<String>,
     /// Autonomous agent activity status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_status: Option<AgentStatus>,
@@ -708,5 +713,29 @@ impl HerdrResponse {
                 .error
                 .unwrap_or_else(|| "Unknown herdr error occurred".to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pane_carries_its_foreground_cwd() {
+        let pane: PaneInfo = serde_json::from_value(serde_json::json!({
+            "pane_id": "w0:p1",
+            "cwd": "/r",
+            "foreground_cwd": "/r/.claude/worktrees/a",
+        }))
+        .unwrap();
+        assert_eq!(pane.cwd.as_deref(), Some("/r"));
+        assert_eq!(
+            pane.foreground_cwd.as_deref(),
+            Some("/r/.claude/worktrees/a")
+        );
+        assert!(!pane.extra.contains_key("foreground_cwd"));
+        let older: PaneInfo =
+            serde_json::from_value(serde_json::json!({"pane_id": "p1", "cwd": "/r"})).unwrap();
+        assert_eq!(older.foreground_cwd, None);
     }
 }
