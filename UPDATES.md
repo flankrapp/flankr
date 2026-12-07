@@ -458,3 +458,21 @@ These changes came before the program had version numbers.
 
 **Fixed**
 - A plan whose file was deleted no longer stays in the overview.
+
+## 0.12.7 — 2026-12-06
+
+**Added**
+- Spec change prompts for the planning plugin (0.1.4): entries under
+  `[[plugins."dev.flankr.plugins.planning".spec_prompts]]`, each with
+  `id`, `label`, `scope` (`"plan"` or `"question"`), `statuses`
+  (`"Draft"` and/or `"In implementation"`, by default `["Draft"]`) and
+  `text`. The text can use `{plan_path}`, `{plan_date}`,
+  `{plan_title}`, `{plan_status}` and `{note}`, and a question prompt
+  also `{question_n}`, `{question_lead}` and `{question_text}`. At most
+  16 are kept; a bad entry is skipped with a warning in the log, once.
+  Every prompt ends with "Do not change the plan file now. Report the
+  proposal to me; under this repository's rules, a plan is amended only
+  after I agree, as one amendment."
+- `config.default.toml` has three such prompts as commented examples;
+  none applies unless uncommented. The phone offers them in a later
+  version.

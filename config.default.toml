@@ -230,6 +230,42 @@ interrupt_key = ""
 # commands = false
 # agent_tools = true
 #
+# Change prompts: each entry adds a choice to the Change… button on a plan
+# being worked on, in the phone's Active tasks. Its text, filled in for the
+# plan, is shown to you and, when you tap Send, sent to the plan's agent
+# as a message, so the agent needs allow_messages. The daemon always adds:
+# "Do not change the plan file now. Report the proposal to me; under this
+# repository's rules, a plan is amended only after I agree, as one
+# amendment." With no entries there is no Change… button.
+# `id`: a-z, 0-9 and -, up to 32, unique. `label`: up to 60 characters.
+# `scope`: "plan" (the default) or "question" (one of the plan's open
+# questions, chosen from a second menu). `statuses`: "Draft" and/or
+# "In implementation" (default ["Draft"]). `text`: up to 2000 characters,
+# with {plan_path}, {plan_date}, {plan_title}, {plan_status}, {note} (what
+# you type when you choose it), and, for "question" only, {question_n}
+# (required), {question_lead} and {question_text}. At most 16 are kept; a
+# bad entry is skipped with a warning in the log.
+# [[plugins."dev.flankr.plugins.planning".spec_prompts]]
+# id = "propose-answers"
+# label = "Propose answers to the open questions"
+# scope = "plan"                 # "plan" or "question"
+# statuses = ["Draft"]           # status bases it is offered on
+# text = "Please start a subagent to read {plan_path}, the {plan_date} plan {plan_title}, and propose an answer to each of its open questions, with your reasons."
+#
+# [[plugins."dev.flankr.plugins.planning".spec_prompts]]
+# id = "rework-question"
+# label = "Propose a change for this question"
+# scope = "question"
+# statuses = ["Draft"]
+# text = "Please start a subagent to read {plan_path}, the {plan_date} plan {plan_title}, and propose how the plan should change to settle open question {question_n}, {question_lead}. {note}"
+#
+# [[plugins."dev.flankr.plugins.planning".spec_prompts]]
+# id = "request-change"
+# label = "Request a change…"
+# scope = "plan"
+# statuses = ["Draft", "In implementation"]
+# text = "Please start a subagent to read {plan_path}, the {plan_date} plan {plan_title}, and propose this change to it: {note}"
+#
 # The plan policy plugin reads each Finished card's summary for a plan you
 # chose Build on and, while that task's autocontinue is on, answers the
 # coding agent's own "continue with step N?" question with

@@ -308,7 +308,7 @@ async fn the_tpt_path_passes_schema_1_through() {
 #[test]
 fn the_plans_item_is_a_title_icon_opening_a_menu() {
     // From 0.1.1 (plan 20261028_04, its 22:03 EDT amendment, item 5).
-    assert_eq!(Planning.version(), PluginVersion::Semver("0.1.3"));
+    assert_eq!(Planning.version(), PluginVersion::Semver("0.1.4"));
     let menu = Planning.menu();
     assert_eq!(menu.len(), 1);
     assert_eq!(menu[0].id, "plans");
@@ -453,4 +453,227 @@ async fn the_host_offers_and_runs_the_planning_tools() {
         .await
         .unwrap();
     assert_eq!(v["plans"].as_array().unwrap().len(), 4);
+}
+
+/// The three example `spec_prompts` of `config.default.toml`, uncommented,
+/// as the plugin's own table.
+fn example_prompts() -> toml::Table {
+    let header = "# [[plugins.\"dev.flankr.plugins.planning\".spec_prompts]]";
+    let all = include_str!("../../../config.default.toml");
+    let start = all
+        .find(header)
+        .expect("the examples are in config.default.toml");
+    let mut src = String::new();
+    for line in all[start..].lines() {
+        if line.starts_with("# The plan policy plugin") {
+            break;
+        }
+        let line = line.strip_prefix("# ").unwrap_or("");
+        src.push_str(&line.replace(
+            "[[plugins.\"dev.flankr.plugins.planning\".spec_prompts]]",
+            "[[spec_prompts]]",
+        ));
+        src.push('\n');
+    }
+    let table: toml::Table = src.parse().unwrap();
+    assert_eq!(table["spec_prompts"].as_array().unwrap().len(), 3);
+    table
+}
+
+const DRAFT_PATH: &str = "docs/design/20261120_01_WIDGET_PLAN.md";
+const IMPL_PATH: &str = "docs/design/20261120_02_GADGET_PLAN.md";
+
+/// A project with a Draft plan with open questions (the second answered)
+/// and an In implementation plan.
+fn prompts_project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("docs/design")).unwrap();
+    std::fs::write(
+        root.join(DRAFT_PATH),
+        "---\ntitle: A widget\ndate: 2026-11-20\nstatus: Draft\n---\n\n## Open questions\n\n1. **Colour.** Which colour? Recommend blue.\n2. **Size.** How large?\n\n## Amendment \u{2014} 2026-11-21 10:00 EST: notes\n\nThis answers open question 2.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(IMPL_PATH),
+        "---\ntitle: A gadget\ndate: 2026-11-20\nstatus: In implementation\n---\n",
+    )
+    .unwrap();
+    (dir, root)
+}
+
+fn prompt_list(v: &Value) -> Vec<(String, String, bool)> {
+    v["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["id"].as_str().unwrap().to_string(),
+                p["scope"].as_str().unwrap().to_string(),
+                p["note"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Plan 20261206_03, step 2's Done when: with the three examples on,
+/// `prompts.list` gives three on a Draft plan and one on an In
+/// implementation plan; with none configured, none.
+#[tokio::test]
+async fn prompts_list_is_filtered_by_status() {
+    let (_dir, root) = prompts_project();
+    let c = ctx_at(&root, example_prompts(), Commands::default()).await;
+    let draft = Planning
+        .call("prompts.list", json!({"path": DRAFT_PATH}), &c)
+        .await
+        .unwrap();
+    assert_eq!(
+        prompt_list(&draft),
+        [
+            ("propose-answers".into(), "plan".into(), false),
+            ("rework-question".into(), "question".into(), true),
+            ("request-change".into(), "plan".into(), true),
+        ]
+    );
+    let frozen = Planning
+        .call("prompts.list", json!({"path": IMPL_PATH}), &c)
+        .await
+        .unwrap();
+    assert_eq!(
+        prompt_list(&frozen),
+        [("request-change".into(), "plan".into(), true)]
+    );
+    assert_eq!(frozen["prompts"][0]["label"], "Request a change…");
+    // No templates configured: none.
+    let bare = ctx(&root).await;
+    let none = Planning
+        .call("prompts.list", json!({"path": DRAFT_PATH}), &bare)
+        .await
+        .unwrap();
+    assert_eq!(none, json!({"prompts": []}));
+    // A path that is not a plan's, and a plan that is not there.
+    for path in ["README.md", "docs/design/x/20261120_01_WIDGET_PLAN.md", ""] {
+        let err = Planning
+            .call("prompts.list", json!({"path": path}), &c)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            libflankr_proto::envelope::codes::INVALID_PARAMS,
+            "{path}"
+        );
+    }
+    let err = Planning
+        .call(
+            "prompts.list",
+            json!({"path": "docs/design/20261120_09_GONE_PLAN.md"}),
+            &c,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, NO_PLAN);
+}
+
+/// Step 2's Done when: `prompts.render` gives a text that
+/// `validate_message` accepts, that ends with the tail, and whose
+/// `chars` is its length; its errors are `INVALID_PARAMS`.
+#[tokio::test]
+async fn prompts_render_gives_a_message_the_daemon_accepts() {
+    let (_dir, root) = prompts_project();
+    let c = ctx_at(&root, example_prompts(), Commands::default()).await;
+    let v = Planning
+        .call(
+            "prompts.render",
+            json!({
+                "path": DRAFT_PATH, "id": "request-change",
+                "note": "split step 3 into two \"steps\"\nplease"
+            }),
+            &c,
+        )
+        .await
+        .unwrap();
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "Please start a subagent to read {DRAFT_PATH}, the 20261120 plan A widget, and propose this change to it: split step 3 into two steps please {}",
+            prompts::SPEC_PROMPT_TAIL
+        )
+    );
+    assert_eq!(v["chars"], text.chars().count());
+    let accepted = crate::commands::validate_message(text).unwrap();
+    // `validate_message` only drops the tail's closing full stop.
+    assert_eq!(format!("{accepted}."), text);
+    crate::commands::check_paths(text, Some(&root.display().to_string())).unwrap();
+    let v = Planning
+        .call(
+            "prompts.render",
+            json!({
+                "path": DRAFT_PATH, "id": "rework-question", "question": 1,
+                "note": "prefer blue"
+            }),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("to settle open question 1, Colour. prefer blue Do not change"),
+        "{v}"
+    );
+    let v = Planning
+        .call(
+            "prompts.render",
+            json!({"path": IMPL_PATH, "id": "request-change", "note": "x"}),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(prompts::SPEC_PROMPT_TAIL)
+    );
+    // Each refusal.
+    for (params, says) in [
+        (
+            json!({"path": DRAFT_PATH, "id": "nope"}),
+            "No change prompt",
+        ),
+        (
+            json!({"path": IMPL_PATH, "id": "propose-answers"}),
+            "not offered",
+        ),
+        (
+            json!({"path": DRAFT_PATH, "id": "rework-question", "note": "x"}),
+            "open questions",
+        ),
+        (
+            json!({"path": DRAFT_PATH, "id": "rework-question", "question": 2, "note": "x"}),
+            "Open question 2",
+        ),
+        (
+            json!({"path": DRAFT_PATH, "id": "request-change", "note": " "}),
+            "needs a note",
+        ),
+        (
+            json!({"path": DRAFT_PATH, "id": "request-change"}),
+            "needs a note",
+        ),
+    ] {
+        let err = Planning
+            .call("prompts.render", params.clone(), &c)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            libflankr_proto::envelope::codes::INVALID_PARAMS,
+            "{params}"
+        );
+        assert!(err.message.contains(says), "{params}: {}", err.message);
+    }
 }

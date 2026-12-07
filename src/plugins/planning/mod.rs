@@ -14,7 +14,13 @@
 //! the plans newest first by last update with their NN, date, title and
 //! abbreviated status, and `planning_plan_show { name }`, one plan as
 //! `plans.show` gives it.
+//!
+//! From 0.1.4 it answers `prompts.list { path }` and `prompts.render {
+//! path, id, question?, note? }` (docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md,
+//! decision 3.4): the change prompts configured in its table's
+//! `spec_prompts`, filled for one plan, see [`prompts`]. Both read only.
 
+pub mod prompts;
 pub mod reader;
 
 use std::sync::LazyLock;
@@ -121,7 +127,7 @@ impl Plugin for Planning {
     }
 
     fn version(&self) -> PluginVersion {
-        PluginVersion::Semver("0.1.3")
+        PluginVersion::Semver("0.1.4")
     }
 
     fn menu(&self) -> &'static [MenuItem] {
@@ -143,6 +149,8 @@ impl Plugin for Planning {
         ctx: &PluginCtx,
     ) -> Result<Value, PluginError> {
         let name = match method {
+            "prompts.list" => return prompts_list(ctx, &params).await,
+            "prompts.render" => return prompts_render(ctx, &params).await,
             "plans.list" => None,
             "plans.show" => Some(plan_name(&params)?),
             other => return Err(PluginError::no_method(other)),
@@ -298,6 +306,89 @@ async fn show(ctx: &PluginCtx, name: &str) -> Result<Value, PluginError> {
     let mut plan = reader::read_plan(&path, file_name, &read.text, read.cut);
     with_readme(&mut plan, &readme(ctx).await);
     Ok(json!({ "schema": 1, "plan": reader::plan_json(&plan, true) }))
+}
+
+/// The plan at `params.path`, a `docs/design/<file>.md` path from the
+/// project root, read as `plans.show` reads it.
+async fn plan_at(ctx: &PluginCtx, params: &Value) -> Result<reader::Plan, PluginError> {
+    let path = params
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let file = path
+        .strip_prefix(&format!("{DESIGN}/"))
+        .filter(|f| !f.contains('/'))
+        .and_then(reader::file_name);
+    let Some(file_name) = file else {
+        return Err(PluginError::invalid(
+            "This needs a plan's path, e.g. docs/design/20261028_04_PLUGINS_PLAN.md.",
+        ));
+    };
+    let read = ctx.read_file(path).await.map_err(|e| {
+        if e.code == codes::READ_REFUSED && e.message.contains("does not exist") {
+            PluginError::new(NO_PLAN, format!("No plan at {path}"))
+        } else {
+            e
+        }
+    })?;
+    Ok(reader::read_plan(path, file_name, &read.text, read.cut))
+}
+
+/// `prompts.list { path }` (plan 20261206_03, decision 3.4): the change
+/// prompts offered on the plan's status, each with whether it takes a
+/// note.
+async fn prompts_list(ctx: &PluginCtx, params: &Value) -> Result<Value, PluginError> {
+    let plan = plan_at(ctx, params).await?;
+    let base = prompts::status_base(&plan).unwrap_or_default();
+    let list: Vec<Value> = prompts::load(ctx.config())
+        .iter()
+        .filter(|p| p.offered_on(&base))
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "label": p.label,
+                "scope": p.scope.as_str(),
+                "note": p.takes_note(),
+            })
+        })
+        .collect();
+    Ok(json!({ "prompts": list }))
+}
+
+/// `prompts.render { path, id, question?, note? }` (decision 3.4): the
+/// filled prompt with its tail, checked as `agents.send` will check it, so
+/// the app can send it unchanged.
+async fn prompts_render(ctx: &PluginCtx, params: &Value) -> Result<Value, PluginError> {
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+    let question = match params.get("question") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| PluginError::invalid("`question` must be an item's number."))?,
+        ),
+    };
+    let note = match params.get("note") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| PluginError::invalid("`note` must be text."))?,
+        ),
+    };
+    let all = prompts::load(ctx.config());
+    let Some(p) = all.iter().find(|p| p.id == id) else {
+        return Err(PluginError::invalid(format!("No change prompt {id:?}.")));
+    };
+    let plan = plan_at(ctx, params).await?;
+    let text = prompts::render(p, &plan, question, note).map_err(PluginError::invalid)?;
+    crate::commands::validate_message(&text)
+        .map_err(|e| PluginError::invalid(format!("The prompt was refused: \"{e}\"")))?;
+    let root = ctx.project()?.root.display().to_string();
+    crate::commands::check_paths(&text, Some(&root))
+        .map_err(|e| PluginError::invalid(format!("The prompt was refused: \"{e}\"")))?;
+    let chars = text.chars().count();
+    Ok(json!({ "text": text, "chars": chars }))
 }
 
 /// The `tpt` source: its JSON passed through once it says `"schema": 1`.
