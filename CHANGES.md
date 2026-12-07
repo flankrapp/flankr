@@ -5900,3 +5900,23 @@ The entry headed "2026-12-06 22:52 EST — Active specs and subagents,
 step 2: readings and one departure" was written at 22:44 EST by the
 system clock; its heading's time was typed by hand and is wrong. Its
 content stands.
+
+## 2026-12-06 22:48 EST — Active specs and subagents, step 3: readings of open points
+
+Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 3
+(flankr-companion 0.8.20).
+
+- **Recent subagent rows** are ordered newest `last_activity` first
+  (3.3 says only that they follow the working rows).
+- **A finished child with no `last_activity`** (an older daemon's) has
+  no elapsed time and sorts last among the finished; 3.3 item 3 folds
+  every finished child, so these are now counted too.
+- **Ties in `spec_prompt_recipient`** within one link kind keep the
+  overview's order; an agent with no `last_activity` sorts after those
+  with one.
+- **`SpecPrompt::scope` is a string,** so a newer daemon's word still
+  reads.
+- **To raise with the owner before step 4:** `SubagentRow::doing` holds
+  "asks: <question>" with the English prefix fixed in flankr-companion,
+  while step 4 plans a copy key `tasks_subagent_asks` for that word. As
+  written, the app could use the key only by stripping the prefix.
