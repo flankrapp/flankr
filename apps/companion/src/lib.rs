@@ -1597,6 +1597,26 @@ impl App {
                 self.plugin_calls(|p| p.call_on(ns, method, params));
             }
             ListHit::Agent(pane) => self.open_agent(pane.clone()),
+            // A spec card's subagent row: its parent's view with it
+            // selected, as the ⊙ agent menu selects it (plan 20261206_03,
+            // 3.3 item 5).
+            ListHit::Subagent { pane_id, child_id } => {
+                self.open_agent(pane_id.clone());
+                self.show_session(Some(child_id.clone()));
+            }
+            // A spec card's open question: the planning plugin's plan page
+            // on its plan, as its menu opens it (plan 20261206_03, 3.2 A).
+            ListHit::PlanPage(path) => {
+                let base = path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(path)
+                    .trim_end_matches(".md")
+                    .to_string();
+                let id = format!("{}{base}", plugins::planning::MENU_PLAN);
+                let ns = plugins::planning::NS;
+                self.plugin_calls(|p| p.menu_chosen(ns, "plans", &id));
+            }
             ListHit::Answer { pane_id, yes } => {
                 self.overview.tasks.pressed(&hit);
                 // The open view's agent: its card is answered.

@@ -575,3 +575,15 @@ These changes came before the app had version numbers.
   they were last active, so the longest-quiet are at the bottom. A
   project that becomes active opens.
 - A fold you set stays through refreshes until the app restarts.
+
+## 0.8.10 — 2026-12-06
+
+**Added**
+- On the active tasks screen, a plan being worked on (a Draft or one
+  being built, with an agent, a task, or a change in the last day) shows
+  its subagents: running ones with a spinner, what each is doing and for
+  how long, then recent ones dimmed, and finished ones folded under "N
+  finished". Tapping one opens its agent with that subagent shown. A
+  subagent waiting on a question shows "asks: …".
+- Such a plan also folds its unanswered open questions under "Open
+  questions · N". Tapping one opens the plan's page.

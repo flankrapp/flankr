@@ -46,9 +46,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use flankr_companion::policy::{
-    CardActivity, CardPlace, PlanGroup, PolicyAgentLink, PolicyDecision, PolicyOverview,
-    PolicyPlanGroup, PolicyShown, ProjectGroup, card_place, has_allocated_session, in_project,
-    order_projects, policy_shown, project_active, shown_plans,
+    CardActivity, CardPlace, PlanGroup, PlanPlacement, PlanQuestion, PolicyAgentLink,
+    PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
+    SUBAGENT_RECENT_SECS, SubagentRow, card_place, has_allocated_session, in_project,
+    order_projects, policy_shown, project_active, shown_plans, spec_in_progress, subagent_rows,
 };
 use libcontrols::{DrawContext, Rect};
 use libflankr_proto::common::{AgentInfo, ChildInfo, Turn};
@@ -62,8 +63,10 @@ use crate::settings::remote_details::draw_chevron;
 use crate::theme::theme;
 
 /// How long a row is quiet before it folds under **N inactive** (the
-/// active tasks overview plan, 2.3 item 2).
-pub const INACTIVE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// active tasks overview plan, 2.3 item 2): flankr-companion's
+/// [`SUBAGENT_RECENT_SECS`], where the rule moved (plan 20261206_03,
+/// 3.3).
+pub const INACTIVE_AFTER: Duration = Duration::from_secs(SUBAGENT_RECENT_SECS);
 
 /// The most event rows under one agent.
 pub const EVENTS_MAX: usize = 6;
@@ -102,6 +105,13 @@ const GLYPH_W: f32 = 72.0;
 /// The start of a card section's fold key: the section is its card's
 /// plan's path after it.
 const SECTION: &str = "section:";
+/// A spec card's sections' fold keys (plan 20261206_03, 3.2 A and 3.3
+/// item 3), its plan's path after them: under [`SECTION`], so they are
+/// closed by default and kept per card for the app's run.
+const SUBAGENTS_FINISHED: &str = "section:subagents:";
+const OPEN_QUESTIONS: &str = "section:questions:";
+/// A spec card's section heading's and question row's heights, in points.
+const SECTION_HEAD_H: f32 = 20.0;
 
 /// What a tap in the list asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +125,12 @@ pub enum ListHit {
     Autocontinue { path: String, on: bool },
     /// Open the agent view on this pane.
     Agent(String),
+    /// Open the agent view on `pane_id` with its subagent `child_id`
+    /// selected (plan 20261206_03, 3.3 item 5).
+    Subagent { pane_id: String, child_id: String },
+    /// Open the planning plugin's plan page on this plan, by its path
+    /// (plan 20261206_03, 3.2 A).
+    PlanPage(String),
     /// A question's Yes or No.
     Answer { pane_id: String, yes: bool },
     /// A confirmation's Approve or Deny.
@@ -835,9 +851,12 @@ impl PlanList {
                     }
                     let activity = self.plan_activity(g, root);
                     let compact = card_place(&activity) == CardPlace::Compact;
-                    let key = format!("plan:{}:{compact}", p.path);
+                    // Every plan here is one `place_plans` shows (plan
+                    // 20261206_03, 2 item 1).
+                    let spec = spec_in_progress(p, PlanPlacement::Shown, wall);
+                    let key = format!("plan:{}:{spec}:{compact}", p.path);
                     let card = self.card(&key, || {
-                        self.plan_card(g, activity.active(), compact, wall, w)
+                        self.plan_card(g, activity.active(), compact, spec, wall, w)
                     });
                     cards.push((key.clone(), card));
                     units.push((key, activity));
@@ -1018,12 +1037,16 @@ impl PlanList {
     /// subagents, an active plan's quiet ones in a section of their own,
     /// then its agents' events, each block after the one above it, or,
     /// `compact`, its header alone; and how many of its rows were swiped
-    /// away.
+    /// away. A `spec` in progress (plan 20261206_03, 3.1) has its
+    /// **Subagents** section in place of the subagent lines, and its
+    /// **Open questions** after the events (2 item 2's order), compact or
+    /// not.
     fn plan_card(
         &self,
         g: &PlanGroup,
         active: bool,
         compact: bool,
+        spec: bool,
         wall: f64,
         w: f32,
     ) -> (Vec<Item>, f32, usize) {
@@ -1039,16 +1062,28 @@ impl PlanList {
         blocks.push(header);
         // A compact card is its header alone (plan 20261116_02, 2.4 item
         // 4).
-        if !compact && !self.folded.contains(&p.path) {
+        let open = !self.folded.contains(&p.path);
+        if spec && !compact && open {
+            // A spec's Subagents section (plan 20261206_03, 3.3 item 7).
+            for item in self.subagents_section(g, &p.path, inner, y, wall) {
+                y = item.rect.y + item.rect.h;
+                blocks.push(item);
+            }
+        }
+        if !compact && open {
             // A plan's subagents, then its agents' events: no agent row
             // (the 01:52 EST amendment, items 3 and 5); an active plan's
             // quiet subagents in a section that opens.
-            let item = self.subagent_lines(g, inner, y, |c| !active || child_active(c, wall));
+            let item = if spec {
+                Item::default()
+            } else {
+                self.subagent_lines(g, inner, y, |c| !active || child_active(c, wall))
+            };
             if item.rect.h > 0.0 {
                 y += item.rect.h;
                 blocks.push(item);
             }
-            if active {
+            if active && !spec {
                 let quiet = g
                     .agents
                     .iter()
@@ -1075,6 +1110,14 @@ impl PlanList {
                     y = last.rect.y + last.rect.h;
                 }
                 blocks.extend(items);
+            }
+        }
+        if spec && open {
+            // Its open questions, after the events (plan 20261206_03, 2
+            // item 2 and 3.2 A).
+            for item in self.questions_section(p, inner, y) {
+                y = item.rect.y + item.rect.h;
+                blocks.push(item);
             }
         }
         let (confirms, questions) = self.waiting(g);
@@ -1514,6 +1557,195 @@ impl PlanList {
         }
     }
 
+    /// A spec card's **Subagents** section at `y` (plan 20261206_03, 3.3):
+    /// its heading; the live rows, working ones with the spinner; then
+    /// **N finished**, closed by default, and, open, the finished rows.
+    /// Nothing when no linked agent has a subagent (item 6).
+    fn subagents_section(
+        &self,
+        g: &PlanGroup,
+        path: &str,
+        inner: Inner,
+        y: f32,
+        wall: f64,
+    ) -> Vec<Item> {
+        let s = self.s;
+        let rows = subagent_rows(g, wall);
+        if rows.live.is_empty() && rows.finished_total == 0 {
+            return Vec::new();
+        }
+        let mut items = vec![self.section_head(copy::TASKS_SUBAGENTS.text, inner, y)];
+        let mut at = y + SECTION_HEAD_H * s;
+        for row in &rows.live {
+            let item = self.subagent_row(g, row, inner, at);
+            at += item.rect.h;
+            items.push(item);
+        }
+        if rows.finished_total > 0 {
+            let key = format!("{SUBAGENTS_FINISHED}{path}");
+            let open = self.expanded.contains(&key);
+            let text = copy::TASKS_SUBAGENTS_FINISHED
+                .fill(None, &[("n", &rows.finished_total.to_string())])
+                .trim()
+                .to_string();
+            let item = self.fold_line(&text, &key, open, inner, at);
+            at += item.rect.h;
+            items.push(item);
+            if open {
+                for row in &rows.finished {
+                    let item = self.subagent_row(g, row, inner, at);
+                    at += item.rect.h;
+                    items.push(item);
+                }
+            }
+        }
+        items
+    }
+
+    /// A section's dim heading line at `y`, with no tap.
+    fn section_head(&self, text: &str, inner: Inner, y: f32) -> Item {
+        let s = self.s;
+        let h = SECTION_HEAD_H * s;
+        Item {
+            rect: Rect::new(inner.panel_x, y, inner.panel_w, h),
+            texts: vec![(
+                ellipsis(text, inner.w, DIM_PT * s),
+                [inner.x, y + (h - line_h(DIM_PT * s)) * 0.5],
+                DIM_PT * s,
+                theme().dim,
+            )],
+            ..Default::default()
+        }
+    }
+
+    /// One subagent row at `y` (plan 20261206_03, 3.3 item 4): ⑂, or the
+    /// spinner while it works, and `<short> · <doing> · <elapsed>` cut to
+    /// the card's width; a row not working, or asking (3.2 B), in the
+    /// secondary ink. A tap opens its parent's view with it selected.
+    fn subagent_row(&self, g: &PlanGroup, row: &SubagentRow, inner: Inner, y: f32) -> Item {
+        let s = self.s;
+        let h = SUBAGENT_H * s;
+        let asking = g
+            .agents
+            .iter()
+            .filter(|(a, _)| a.pane_id == row.pane_id)
+            .flat_map(|(a, _)| a.children.iter())
+            .any(|c| c.id == row.child_id && matches!(c.turn, Some(Turn::Asking { .. })));
+        let colour = if row.working && !asking {
+            theme().fg
+        } else {
+            theme().dim
+        };
+        let elapsed = row.elapsed_secs.map(elapsed_text).unwrap_or_default();
+        let text = [row.short.as_str(), row.doing.as_str(), elapsed.as_str()]
+            .iter()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| t.trim())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, h);
+        Item {
+            rect,
+            texts: vec![(
+                ellipsis(&text, inner.w - KIND_W * s, LINE_PT * s),
+                [inner.x + KIND_W * s, y + 2.0 * s],
+                LINE_PT * s,
+                colour,
+            )],
+            taps: vec![(
+                rect,
+                ListHit::Subagent {
+                    pane_id: row.pane_id.clone(),
+                    child_id: row.child_id.clone(),
+                },
+            )],
+            glyphs: vec![Glyph {
+                text: Kind::Subagent.glyph().to_string(),
+                at: [inner.x, y + 2.0 * s],
+                px: LINE_PT * s,
+                colour,
+                after: None,
+                spin: row.working,
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// A spec card's **Open questions · N** section at `y` (plan
+    /// 20261206_03, 3.2 A): closed by default; open, one row per
+    /// unanswered item, a tap opening the plan page. Nothing with no
+    /// items (an older daemon's, or none left).
+    fn questions_section(&self, p: &PolicyPlanGroup, inner: Inner, y: f32) -> Vec<Item> {
+        if p.questions.is_empty() {
+            return Vec::new();
+        }
+        let n = (p.open_questions.unwrap_or(0) as usize).max(p.questions.len());
+        let key = format!("{OPEN_QUESTIONS}{}", p.path);
+        let open = self.expanded.contains(&key);
+        let text = copy::TASKS_OPEN_QUESTIONS_SECTION
+            .fill(None, &[("n", &n.to_string())])
+            .trim()
+            .to_string();
+        let head = self.fold_line(&text, &key, open, inner, y);
+        let mut at = head.rect.y + head.rect.h;
+        let mut items = vec![head];
+        if open {
+            for q in &p.questions {
+                let item = self.question_row(q, &p.path, inner, at);
+                at += item.rect.h;
+                items.push(item);
+            }
+        }
+        items
+    }
+
+    /// One open question's row at `y` (3.2 A): `N.` and its lead, else
+    /// its text's first words, in two lines at most, then a dim
+    /// *recommended* when it has a recommendation.
+    fn question_row(&self, q: &PlanQuestion, path: &str, inner: Inner, y: f32) -> Item {
+        let s = self.s;
+        let px = LINE_PT * s;
+        let x = inner.x + CHEVRON_W * s;
+        let cols = crate::agent::columns(inner.w - CHEVRON_W * s, px);
+        let words = q
+            .lead
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or(q.text.trim());
+        let mut lines = crate::agent::wrap_hard(&format!("{}. {words}", q.n), cols);
+        if lines.len() > 2 {
+            lines.truncate(2);
+            let kept: String = lines[1].chars().take(cols.saturating_sub(1)).collect();
+            lines[1] = format!("{}\u{2026}", kept.trim_end());
+        }
+        let mut texts = Vec::new();
+        let mut ty = y + 2.0 * s;
+        for l in &lines {
+            texts.push((l.clone(), [x, ty], px, theme().fg));
+            ty += line_h(px);
+        }
+        if q.recommended {
+            let word = copy::TASKS_QUESTION_RECOMMENDED.text;
+            let last = lines.last().map_or(0, |l| l.chars().count());
+            if last + 1 + word.chars().count() <= cols {
+                // After the last line, a space on.
+                let lx = x + (last + 1) as f32 * px * 0.5;
+                texts.push((word.to_string(), [lx, ty - line_h(px)], px, theme().dim));
+            } else {
+                texts.push((word.to_string(), [x, ty], px, theme().dim));
+                ty += line_h(px);
+            }
+        }
+        let rect = Rect::new(inner.panel_x, y, inner.panel_w, ty + 2.0 * s - y);
+        Item {
+            rect,
+            texts,
+            taps: vec![(rect, ListHit::PlanPage(path.to_string()))],
+            ..Default::default()
+        }
+    }
+
     /// An agent's own goal that names no plan (2.1 item 2): ◎ and the
     /// goal's first line wrapped, the spinner while its agent works; a tap
     /// opens the agent.
@@ -1593,16 +1825,23 @@ impl PlanList {
     /// *N inactive* and its chevron, right while closed; a tap opens and
     /// closes it.
     fn section_line(&self, n: usize, key: &str, open: bool, inner: Inner, y: f32) -> Item {
+        let text = copy::TASKS_INACTIVE
+            .fill(None, &[("n", &n.to_string())])
+            .trim()
+            .to_string();
+        self.fold_line(&text, key, open, inner, y)
+    }
+
+    /// A card's fold row at `y`: `text` after its chevron, right while
+    /// closed; a tap on it opens and closes `key`.
+    fn fold_line(&self, text: &str, key: &str, open: bool, inner: Inner, y: f32) -> Item {
         let s = self.s;
         let h = 24.0 * s;
         let rect = Rect::new(inner.panel_x, y, inner.panel_w, h);
         Item {
             rect,
             texts: vec![(
-                copy::TASKS_INACTIVE
-                    .fill(None, &[("n", &n.to_string())])
-                    .trim()
-                    .to_string(),
+                ellipsis(text, inner.w - CHEVRON_W * s, DIM_PT * s),
                 [inner.x + CHEVRON_W * s, y + (h - line_h(DIM_PT * s)) * 0.5],
                 DIM_PT * s,
                 theme().dim,
@@ -2606,6 +2845,16 @@ fn child_active(c: &ChildInfo, wall: f64) -> bool {
         }
 }
 
+/// A subagent's elapsed time (plan 20261206_03, 3.3 item 4): `Ns`, `Nm`
+/// or `Nh Mm`.
+fn elapsed_text(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 /// Whether subagent `c` is still producing (2.2 item 3): the daemon's
 /// `working`; from an older daemon, not finished.
 pub fn child_works(c: &ChildInfo) -> bool {
@@ -2910,7 +3159,9 @@ mod tests {
     fn a_section_opens_and_the_cards_after_it_move_with_their_hits() {
         let mut l = crowded();
         let path = "docs/design/20261112_02_A_PLAN.md";
-        let key = format!("{SECTION}{path}");
+        // A spec card's finished subagents (plan 20261206_03, 3.3 item 3).
+        let key = format!("{SUBAGENTS_FINISHED}{path}");
+        let helper = |l: &PlanList| l.texts().iter().any(|t| t.starts_with("old helper"));
         let before = l.hits();
         let tops = l.tops.clone();
         let at = l
@@ -2918,13 +3169,13 @@ mod tests {
             .iter()
             .position(|k| k.starts_with(&format!("plan:{path}:")))
             .unwrap();
-        assert!(!l.texts().contains(&"old helper".to_string()), "closed");
-        assert!(l.texts().contains(&"1 inactive".to_string()));
+        assert!(!helper(&l), "closed");
+        assert!(l.texts().contains(&"2 finished".to_string()));
         let fold = rect_of(&l, &ListHit::Fold(key.clone()));
         let laid = l.layouts;
         assert_eq!(tap(&mut l, fold.center()), Some(ListHit::Fold(key.clone())));
         assert_eq!(l.layouts - laid, 1, "only its card is laid out again");
-        assert!(l.texts().contains(&"old helper".to_string()), "open");
+        assert!(helper(&l), "open");
         check_layout(&l);
         let grew = l.tops[at + 1] - tops[at + 1];
         assert!(grew > 0.0);
@@ -2935,7 +3186,13 @@ mod tests {
         // The controls after the section, in its card and in every card
         // after it, moved with it; those above did not.
         let section_end = fold.y + fold.h;
-        let after = l.hits();
+        // The finished rows' own taps aside, which came with them.
+        let after: Vec<(Rect, ListHit)> = l
+            .hits()
+            .into_iter()
+            .filter(|(_, h)| before.iter().any(|(_, b)| b == h))
+            .collect();
+        assert_eq!(l.hits().len(), before.len() + 2, "two finished rows");
         assert_eq!(after.len(), before.len());
         for ((r, h), (now, x)) in before.iter().zip(&after) {
             assert_eq!(h, x);
@@ -3104,7 +3361,14 @@ mod tests {
         // The project's fold, open (plan 20261116_02, the 23:21 EST
         // amendment), the arrow's chevron pointing right, and Not on a
         // plan's fold, open.
-        assert_eq!(l.chevrons(), [true, false, true], "{:?}", l.chevrons());
+        // A spec card's **1 finished**, closed, between them (plan
+        // 20261206_03, 3.3 item 3).
+        assert_eq!(
+            l.chevrons(),
+            [true, false, false, true],
+            "{:?}",
+            l.chevrons()
+        );
         let a = t.iter().position(|x| x == "Plan policy agent").unwrap();
         let b = t.iter().position(|x| x == "Active plans").unwrap();
         assert!(
@@ -3121,7 +3385,7 @@ mod tests {
             t.contains(&"Draft \u{b7} claude \u{b7} 3 open questions".to_string()),
             "{t:?}"
         );
-        assert!(t.contains(&"overview screen".to_string()), "{t:?}");
+        assert!(t.contains(&"overview screen \u{b7} x".to_string()), "{t:?}");
         assert!(!t.iter().any(|x| x.contains("done one")), "finished");
         assert!(
             !t.iter().any(|x| x.starts_with("Claude p1")),
@@ -4128,5 +4392,231 @@ mod tests {
             assert!(!project_shown_open(&l, &format!("/r/{n}")));
         }
         check_layout(&l);
+    }
+
+    /// `list` with plan A (In implementation, a task, p1 linked: a spec in
+    /// progress) given three open questions, and p1 given two working
+    /// subagents, one recent one asking, and three finished ones (plan
+    /// 20261206_03, step 4's Done when).
+    fn spec_list() -> PlanList {
+        let mut l = list();
+        let now = wall("2026-11-14T20:01:00Z") as u64;
+        let mut o = overview();
+        o.plans[0].open_questions = Some(3);
+        o.plans[0].questions = serde_json::from_value(json!([
+            {"n": 1, "lead": null, "recommended": false,
+             "text": "Whether the subagents section should keep its rows in the order they started \
+                      or in the order they last wrote, and how a row that stops and starts again \
+                      moves between the working rows and the recent ones"},
+            {"n": 2, "lead": "Who receives the prompts.", "text": "Recommend the linked agent.",
+             "recommended": true},
+            {"n": 3, "lead": "The fixed tail.", "text": "Keep it.", "recommended": false}
+        ]))
+        .unwrap();
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let mut agents = l.agents.clone();
+        agents[0].children = serde_json::from_value(json!([
+            {"id": "w1", "short": "older worker", "description": "d",
+             "working": true, "started": now - 300,
+             "turn": {"state": "working", "line": "Reading the plan"}},
+            {"id": "w2", "short": "newer worker", "description": "d",
+             "working": true, "started": now - 30,
+             "turn": {"state": "working", "line": "Writing tests"}},
+            {"id": "r1", "short": "asker", "description": "d", "started": now - 400,
+             "last_activity": "2026-11-14T20:00:00Z",
+             "turn": {"state": "asking", "question": "Which file?"}},
+            {"id": "f1", "short": "done a", "description": "d", "finished": true,
+             "started": now - 7200, "last_activity": "2026-11-14T19:00:00Z"},
+            {"id": "f2", "short": "done b", "description": "d", "finished": true,
+             "started": now - 7200, "last_activity": "2026-11-14T18:00:00Z"},
+            {"id": "f3", "short": "done c", "description": "d", "finished": true,
+             "started": now - 7200, "last_activity": "2026-11-14T17:00:00Z"}
+        ]))
+        .unwrap();
+        l.set_agents(&agents);
+        l
+    }
+
+    /// The text that starts with `lead`, and its index in the texts.
+    fn text_at(l: &PlanList, lead: &str) -> Option<(usize, String)> {
+        l.texts()
+            .into_iter()
+            .enumerate()
+            .find(|(_, t)| t.starts_with(lead))
+    }
+
+    /// Plan 20261206_03, step 4's Done when, and 3.2 A, 3.2 B and 3.3: on
+    /// a spec card, the Subagents section's working rows first, newest
+    /// started first, each with the spinner, then the recent one, asking,
+    /// dim; the finished folded under **3 finished**; after the events,
+    /// the questions folded under **Open questions · 3**. A row's tap
+    /// opens its subagent; a question's, the plan page.
+    #[test]
+    fn a_spec_card_has_its_subagents_and_open_questions_folded() {
+        let mut l = spec_list();
+        check_layout(&l);
+        let (head, _) = text_at(&l, "Subagents").unwrap();
+        let (w2, w2_text) = text_at(&l, "newer worker").unwrap();
+        let (w1, _) = text_at(&l, "older worker").unwrap();
+        let (r1, r1_text) = text_at(&l, "asker").unwrap();
+        let (fold, _) = text_at(&l, "3 finished").unwrap();
+        let (asks, _) = text_at(&l, "Shall I go on?").unwrap_or((usize::MAX, String::new()));
+        let (questions, _) = text_at(&l, "Open questions \u{b7} 3").unwrap();
+        assert!(
+            head < w2 && w2 < w1 && w1 < r1 && r1 < fold,
+            "{:?}",
+            l.texts()
+        );
+        assert!(fold < questions, "after the events: {:?}", l.texts());
+        assert!(asks == usize::MAX || asks > fold);
+        assert_eq!(w2_text, "newer worker \u{b7} Writing tests \u{b7} 30s");
+        assert_eq!(r1_text, "asker \u{b7} asks: Which file? \u{b7} 6m");
+        assert!(text_at(&l, "done a").is_none(), "folded");
+        assert!(text_at(&l, "1. ").is_none(), "folded");
+        // The working rows spin; the recent one is ⑂, dim.
+        let (card, _) = card_with(&l, "newer worker");
+        let row = |lead: &str| {
+            card.items
+                .iter()
+                .find(|i| i.texts.iter().any(|t| t.0.starts_with(lead)))
+                .unwrap()
+        };
+        assert!(row("newer worker").glyphs[0].spin);
+        assert!(row("older worker").glyphs[0].spin);
+        assert!(!row("asker").glyphs[0].spin);
+        assert_eq!(row("asker").texts[0].3, theme().dim);
+        assert_eq!(row("newer worker").texts[0].3, theme().fg);
+        // A row's tap: its parent's view with it selected.
+        let r = rect_of(
+            &l,
+            &ListHit::Subagent {
+                pane_id: "p1".into(),
+                child_id: "w2".into(),
+            },
+        );
+        assert_eq!(
+            tap(&mut l, r.center()),
+            Some(ListHit::Subagent {
+                pane_id: "p1".into(),
+                child_id: "w2".into()
+            })
+        );
+        // Opened, the questions: N. and the lead, else the text's first
+        // words in two lines at most; recommended, dim, after it.
+        let path = "docs/design/20261112_02_A_PLAN.md";
+        let key = format!("{OPEN_QUESTIONS}{path}");
+        let r = rect_of(&l, &ListHit::Fold(key)).center();
+        tap(&mut l, r);
+        let t = l.texts();
+        assert!(
+            t.contains(&"2. Who receives the prompts.".to_string()),
+            "{t:?}"
+        );
+        assert!(t.contains(&"3. The fixed tail.".to_string()), "{t:?}");
+        assert!(t.contains(&"recommended".to_string()), "{t:?}");
+        let (card, _) = card_with(&l, "1. Whether");
+        let first = card
+            .items
+            .iter()
+            .find(|i| i.texts.iter().any(|t| t.0.starts_with("1. Whether")))
+            .unwrap();
+        assert_eq!(first.texts.len(), 2, "two lines: {:?}", first.texts);
+        assert!(first.texts[1].0.ends_with('\u{2026}'), "cut");
+        let r = rect_of(&l, &ListHit::PlanPage(path.into()));
+        assert_eq!(
+            tap(&mut l, r.center()),
+            Some(ListHit::PlanPage(path.into()))
+        );
+        check_layout(&l);
+    }
+
+    /// Step 4's Done when: opening **3 finished** or **Open questions ·
+    /// 3** lays out its card alone; every later card and every hit
+    /// rectangle after the fold moves with it, none meeting another;
+    /// closing puts everything back.
+    #[test]
+    fn opening_a_spec_section_moves_every_later_card_and_hit() {
+        let path = "docs/design/20261112_02_A_PLAN.md";
+        for key in [
+            format!("{SUBAGENTS_FINISHED}{path}"),
+            format!("{OPEN_QUESTIONS}{path}"),
+        ] {
+            let mut l = spec_list();
+            let before = l.hits();
+            let tops = l.tops.clone();
+            let at = l
+                .order
+                .iter()
+                .position(|k| k.starts_with(&format!("plan:{path}:")))
+                .unwrap();
+            assert!(at + 1 < l.order.len(), "cards after it");
+            let fold = rect_of(&l, &ListHit::Fold(key.clone()));
+            let laid = l.layouts;
+            assert_eq!(tap(&mut l, fold.center()), Some(ListHit::Fold(key.clone())));
+            assert_eq!(l.layouts - laid, 1, "{key}: only its card");
+            check_layout(&l);
+            let grew = l.tops[at + 1] - tops[at + 1];
+            assert!(grew > 0.0, "{key}");
+            for (i, (&old, &new)) in tops.iter().zip(&l.tops).enumerate() {
+                let moved = if i > at { grew } else { 0.0 };
+                assert!((new - old - moved).abs() < 0.01, "{key}: card {i}");
+            }
+            let end = fold.y + fold.h;
+            let after: Vec<(Rect, ListHit)> = l
+                .hits()
+                .into_iter()
+                .filter(|(_, h)| before.iter().any(|(_, b)| b == h))
+                .collect();
+            assert!(l.hits().len() > before.len(), "{key}: its rows' taps");
+            assert_eq!(after.len(), before.len());
+            for ((r, h), (now, x)) in before.iter().zip(&after) {
+                assert_eq!(h, x);
+                let dy = if r.y >= end { grew } else { 0.0 };
+                assert!((now.y - r.y - dy).abs() < 0.01, "{key}: {h:?}");
+            }
+            let r = rect_of(&l, &ListHit::Fold(key.clone())).center();
+            tap(&mut l, r);
+            assert_eq!(l.hits(), before, "{key}");
+            assert_eq!(l.tops, tops, "{key}");
+        }
+    }
+
+    /// Step 4's Done when: a card that is not a spec in progress draws
+    /// neither section; an Implemented plan with a task keeps the cards
+    /// plan's subagent lines (plan 20261206_03, 3.1 and 3.3 item 7).
+    #[test]
+    fn a_card_not_in_progress_draws_neither_section() {
+        let mut l = spec_list();
+        let mut o = l.overview.clone().unwrap();
+        o.plans[0].status = Some("Implemented".into());
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let t = l.texts();
+        assert!(t.contains(&"Plan policy agent".to_string()), "shown: {t:?}");
+        assert!(!t.contains(&"Subagents".to_string()), "{t:?}");
+        assert!(!t.iter().any(|x| x.starts_with("Open questions")), "{t:?}");
+        assert!(!t.iter().any(|x| x.ends_with(" finished")), "{t:?}");
+        assert!(t.contains(&"newer worker".to_string()), "its line: {t:?}");
+        assert!(
+            !l.hits()
+                .iter()
+                .any(|(_, h)| matches!(h, ListHit::Subagent { .. } | ListHit::PlanPage(_)))
+        );
+        check_layout(&l);
+        // A spec with no subagent and no questions draws neither either.
+        let mut l = list();
+        let mut agents = l.agents.clone();
+        agents[0].children.clear();
+        l.set_agents(&agents);
+        assert!(!l.texts().contains(&"Subagents".to_string()));
+        assert!(!l.texts().iter().any(|x| x.starts_with("Open questions")));
+    }
+
+    #[test]
+    fn elapsed_is_seconds_minutes_or_hours() {
+        assert_eq!(elapsed_text(0), "0s");
+        assert_eq!(elapsed_text(59), "59s");
+        assert_eq!(elapsed_text(60), "1m");
+        assert_eq!(elapsed_text(3599), "59m");
+        assert_eq!(elapsed_text(3600 + 5 * 60), "1h 5m");
     }
 }

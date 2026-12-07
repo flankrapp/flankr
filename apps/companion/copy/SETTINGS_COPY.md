@@ -1019,3 +1019,28 @@ In implementation plan no agent works on, and a plan's open questions
 - [#] n: how many
 - text: |
     {{ [#] n }} inactive
+
+A spec card's sections (docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md,
+3.2 and 3.3): its subagents, their finished ones folded, and the plan's
+unanswered open questions, folded. A subagent asking shows "asks:" as
+flankr-companion builds its row, with no key here.
+
+# [Copy] tasks_subagents
+
+- text: Subagents
+
+# [Copy] tasks_subagents_finished
+
+- [#] n: how many
+- text: |
+    {{ [#] n }} finished
+
+# [Copy] tasks_open_questions_section
+
+- [#] n: how many
+- text: |
+    Open questions · {{ [#] n }}
+
+# [Copy] tasks_question_recommended
+
+- text: recommended
