@@ -518,16 +518,25 @@ pub enum PlanPlacement {
 }
 
 /// Where each of `plans` goes at `now` (seconds since 1970), in their
-/// order (2.3 items 2 and 3). Per project root (a plan with no project
-/// under the empty root): the excluded statuses out, the rest newest
-/// [`PolicyPlanGroup::updated_at`] first, a missing one oldest, ties by
-/// path descending, the first [`PLANS_PER_PROJECT`] kept; a kept plan is
-/// [`PlanPlacement::Stale`] when its update is more than
-/// [`PLAN_FRESH_SECS`] before `now` (or missing), its status base is not
-/// In implementation and its `task` flag is off.
+/// order (2.3 items 2 and 3, as the 2026-12-06 20:50 EST amendment
+/// replaces them). Per project root (a plan with no project under the
+/// empty root), the excluded statuses out:
+///
+/// 1. every plan In implementation or with its `task` flag on is shown,
+///    however many and however old;
+/// 2. the places left of [`PLANS_PER_PROJECT`] go to the other plans,
+///    newest [`PolicyPlanGroup::updated_at`] first (a missing one sorts
+///    oldest), ties by path descending; each is
+///    [`PlanPlacement::Stale`] when its update is more than
+///    [`PLAN_FRESH_SECS`] before `now`, and shown otherwise, a plan with
+///    no `updated_at` (an older daemon) among the shown;
+/// 3. the rest are [`PlanPlacement::BeyondLimit`].
 pub fn place_plans(plans: &[PolicyPlanGroup], now: f64) -> Vec<PlanPlacement> {
     fn root(p: &PolicyPlanGroup) -> &str {
         p.project.as_ref().map_or("", |p| p.root.as_str())
+    }
+    fn always(p: &PolicyPlanGroup) -> bool {
+        p.task || p.status_base() == "In implementation"
     }
     let mut out = vec![PlanPlacement::Excluded; plans.len()];
     let mut roots: Vec<&str> = Vec::new();
@@ -537,12 +546,22 @@ pub fn place_plans(plans: &[PolicyPlanGroup], now: f64) -> Vec<PlanPlacement> {
         }
     }
     for r in roots {
-        let mut kept: Vec<usize> = (0..plans.len())
+        let kept: Vec<usize> = (0..plans.len())
             .filter(|&i| {
                 root(&plans[i]) == r && !HISTORY_EXCLUDED.contains(&plans[i].status_base())
             })
             .collect();
-        kept.sort_by(|&a, &b| {
+        let mut first = 0;
+        let mut others: Vec<usize> = Vec::new();
+        for &i in &kept {
+            if always(&plans[i]) {
+                out[i] = PlanPlacement::Shown;
+                first += 1;
+            } else {
+                others.push(i);
+            }
+        }
+        others.sort_by(|&a, &b| {
             let (pa, pb) = (&plans[a], &plans[b]);
             let by_time = match (pa.updated_secs(), pb.updated_secs()) {
                 (Some(x), Some(y)) => y.total_cmp(&x),
@@ -552,16 +571,14 @@ pub fn place_plans(plans: &[PolicyPlanGroup], now: f64) -> Vec<PlanPlacement> {
             };
             by_time.then_with(|| pb.path.cmp(&pa.path))
         });
-        for (n, &i) in kept.iter().enumerate() {
-            let p = &plans[i];
-            out[i] = if n >= PLANS_PER_PROJECT {
+        let places = PLANS_PER_PROJECT.saturating_sub(first);
+        for (n, &i) in others.iter().enumerate() {
+            out[i] = if n >= places {
                 PlanPlacement::BeyondLimit
             } else {
-                let fresh = p.updated_secs().is_some_and(|t| now - t <= PLAN_FRESH_SECS);
-                if fresh || p.task || p.status_base() == "In implementation" {
-                    PlanPlacement::Shown
-                } else {
-                    PlanPlacement::Stale
+                match plans[i].updated_secs() {
+                    Some(t) if now - t > PLAN_FRESH_SECS => PlanPlacement::Stale,
+                    _ => PlanPlacement::Shown,
                 }
             };
         }
@@ -1336,40 +1353,136 @@ mod tests {
         assert_eq!(beyond(&newer), ["p2"]);
     }
 
-    /// 2.3 item 1: an older daemon sends no `updated_at`; such a plan is
-    /// the oldest, so it is the first past the limit and stale unless In
-    /// implementation or a task.
+    /// The 2026-12-06 20:50 EST amendment, item 1: an older daemon sends
+    /// no `updated_at`; such a plan is kept, never stale, though it sorts
+    /// as the oldest, so it is the first past the limit.
     #[test]
-    fn missing_updated_at_is_oldest() {
+    fn missing_updated_at_is_kept() {
         let mut plans: Vec<PolicyPlanGroup> = (1..=5)
-            .map(|n| history(&format!("t{n}"), "/r/a", "Draft", Some(&ago(20, n))))
+            .map(|n| history(&format!("t{n}"), "/r/a", "Draft", Some(&ago(0, n))))
             .collect();
         plans.push(history("z_missing", "/r/a", "Draft", None));
         let at = placements(&plans);
         assert_eq!(at[5], ("z_missing", PlanPlacement::BeyondLimit));
-        // All from an older daemon: ties by path; only the exceptions show.
+        // Behind stale plans it still sorts last, and is shown.
+        plans.truncate(2);
+        plans.push(history("old", "/r/a", "Draft", Some(&ago(9, 0))));
+        plans.push(history("z_missing", "/r/a", "Draft", None));
+        assert_eq!(
+            placements(&plans)[2..],
+            [
+                ("old", PlanPlacement::Stale),
+                ("z_missing", PlanPlacement::Shown),
+            ]
+        );
+        // All from an older daemon: every plan is kept, in its order.
         let mut old: Vec<PolicyPlanGroup> = ["a", "b", "c"]
             .iter()
             .map(|p| history(p, "/r/a", "Draft", None))
             .collect();
         old[1].status = Some("In implementation".into());
-        old[2].task = true;
-        assert_eq!(
-            placements(&old),
-            [
-                ("a", PlanPlacement::Stale),
-                ("b", PlanPlacement::Shown),
-                ("c", PlanPlacement::Shown),
-            ]
+        assert!(
+            placements(&old)
+                .iter()
+                .all(|(_, a)| *a == PlanPlacement::Shown)
         );
         assert_eq!(
             shown_plans(&old, now())
                 .iter()
                 .map(|p| p.path.as_str())
                 .collect::<Vec<_>>(),
-            ["b", "c"],
+            ["a", "b", "c"],
             "in the daemon's order"
         );
+    }
+
+    /// The 20:50 EST amendment, item 2: In implementation plans and those
+    /// with a task are shown first, however old and however many; the
+    /// other plans fill the places left of five.
+    #[test]
+    fn in_implementation_is_kept_as_the_sixth_newest() {
+        let mut plans: Vec<PolicyPlanGroup> = (1..=5)
+            .map(|n| history(&format!("d{n}"), "/r/a", "Draft", Some(&ago(0, n))))
+            .collect();
+        plans.push(history(
+            "impl",
+            "/r/a",
+            "In implementation",
+            Some(&ago(40, 0)),
+        ));
+        let at = placements(&plans);
+        assert_eq!(at[5], ("impl", PlanPlacement::Shown));
+        assert_eq!(at[4], ("d5", PlanPlacement::BeyondLimit), "its place");
+        assert_eq!(shown_plans(&plans, now()).len(), 5);
+        // Six of them: all shown, and no other plan.
+        let mut busy: Vec<PolicyPlanGroup> = (1..=6)
+            .map(|n| {
+                let mut p = history(&format!("t{n}"), "/r/a", "Draft", Some(&ago(30, n)));
+                p.task = true;
+                p
+            })
+            .collect();
+        busy.push(history("fresh", "/r/a", "Draft", Some(&ago(0, 0))));
+        let at = placements(&busy);
+        assert!(at[..6].iter().all(|(_, a)| *a == PlanPlacement::Shown));
+        assert_eq!(at[6], ("fresh", PlanPlacement::BeyondLimit));
+    }
+
+    /// The fixture the daemon's `the_shared_fixture_sends_the_plans_place_plans_keeps`
+    /// (src/plugins/policy/overview.rs) builds its overview from: what
+    /// `place_plans` keeps, shown or stale, is what the daemon sends.
+    #[test]
+    fn the_shared_fixture_keeps_the_same_plans() {
+        let mut plans: Vec<PolicyPlanGroup> = [
+            ("a1", 0),
+            ("a2", 1),
+            ("a3", 4),
+            ("a4", 5),
+            ("a5", 6),
+            ("a6", 7),
+        ]
+        .iter()
+        .map(|(p, d)| history(p, "/r/a", "Draft", Some(&ago(*d, 0))))
+        .collect();
+        plans.push(history(
+            "impl",
+            "/r/a",
+            "In implementation",
+            Some(&ago(40, 0)),
+        ));
+        let mut task = history("task", "/r/a", "Draft", Some(&ago(30, 0)));
+        task.task = true;
+        plans.push(task);
+        plans.push(history(
+            "sup",
+            "/r/a",
+            "Superseded (by a1)",
+            Some(&ago(0, 0)),
+        ));
+        plans.push(history(
+            "con",
+            "/r/a",
+            "Consolidated (by a1)",
+            Some(&ago(0, 0)),
+        ));
+        plans.push(history("none", "/r/a", "Draft", None));
+        plans.push(history("b1", "/r/b", "Implemented", Some(&ago(10, 0))));
+        plans.push(history("b2", "/r/b", "Draft", Some(&ago(0, 0))));
+        let at = placements(&plans);
+        let mut kept: Vec<&str> = at
+            .iter()
+            .filter(|(_, a)| matches!(a, PlanPlacement::Shown | PlanPlacement::Stale))
+            .map(|(p, _)| *p)
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["a1", "a2", "a3", "b1", "b2", "impl", "task"]);
+        let mut stale: Vec<&str> = at
+            .iter()
+            .filter(|(_, a)| *a == PlanPlacement::Stale)
+            .map(|(p, _)| *p)
+            .collect();
+        stale.sort();
+        assert_eq!(stale, ["a3", "b1"], "sent, and hidden here");
     }
 
     /// 2.2: a decision's line shows while actionable, and a stop as the

@@ -1755,3 +1755,15 @@ patch under the 0.8.x hold:
 - Added: card and project classes, `CardActivity`, `project_active`,
   `CardPlace`, `card_place`, `has_allocated_session`, `ProjectOrder` and
   `order_projects`.
+
+## flankr-companion 0.8.19 — 2026-12-06 (the commit tagged `flankr-companion-v0.8.19`)
+
+The active tasks cards and project history plan, step 3, as its
+2026-12-06 20:50 EST amendment reads decision 2.3. A patch under the
+0.8.x hold; no signature changes, but `place_plans` answers
+differently:
+
+- Changed: `place_plans` and `shown_plans` show every plan that is In
+  implementation or has a task, however many or old, and fill the places
+  left of `PLANS_PER_PROJECT` with the newest others. A plan with no
+  `updated_at` is never `Stale`; it still sorts as the oldest.
