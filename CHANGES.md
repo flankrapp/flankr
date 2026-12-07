@@ -5842,3 +5842,23 @@ rules read it as follows:
 - **An allocated session** is any listed pane linked to the plan, or an
   unlinked one whose folder is under the project root. A shell never
   counts (2.3 item 5).
+
+## 2026-12-06 22:31 EST — Active tasks cards, step 3: readings of open points
+
+Plan: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`,
+step 3 (flankr-companion 0.8.19, flankr 0.12.6, the app 0.8.8).
+
+- **No project fold.** "no project disclosure" (the scope list, and
+  decision 2.4 item 3) is read as no fold on a project heading, nor on
+  Not on a plan. The heading's arrow to the project's main agent stays.
+  To confirm with the owner.
+- **A task plan is always active** (2.4 item 1).
+- **A plan with no session and no task** is a compact card shown
+  directly, no longer behind "N inactive" (2.4 item 4).
+- **The three-day rule is applied by the app** against its own clock. The
+  daemon sends the five places' plans with `updated_at`, so its tests do
+  not depend on the date. A daemon test proves that the set it sends
+  equals what `place_plans` keeps, shown plus stale, for the same
+  fixture.
+- **Not fixed, found in passing:** the daemon caches plans by path
+  alone, so two projects with the same plan file name would collide.
