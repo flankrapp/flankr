@@ -6025,3 +6025,31 @@ its 2026-12-07 08:01 and 08:04 EST amendments (the app 0.8.13).
 - **Newest-activity values** are kept as last sorted while a finger is
   down, as the order already was.
 - **The three-day line** is read against the wall clock at each layout.
+
+## 2026-12-07 09:05 EST — Active tasks cards, the 08:54 and 08:55 EST amendments: readings
+
+Plan: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`,
+its 2026-12-07 08:54 and 08:55 EST amendments (the app 0.8.14). The
+08:52 EST amendment was not implemented.
+
+- **"Newest event time"** for a task or an actionable decision is the
+  newest asked time among the card's agents' kept events, hidden or
+  resolved ones included.
+- **A plan's linked agents** count toward its project's score even when
+  their folder is outside the root, as `newest_activity` counted them.
+- **Only plan cards add the boost;** Not on a plan and goal cards add
+  none, and their waiting inputs count toward no project.
+- **`PRIORITY_BOOST_SECS`** is the app's, in `plan_list.rs`, so
+  flankr-companion's public API is unchanged.
+- **The yellow:** the app has no yellow for "waiting on the owner"; its
+  waiting marker, the drawer's dot, is `theme().accent` (#FFB340 in the
+  dark themes), and the indicator uses it.
+- **An agent with both kinds of input** gets one tappable item of two
+  lines, questions then confirmations. The indicator comes after the
+  agent's rows. Swiping it hides every input it counts.
+- **A changed score re-lays the list** once the finger has been up for
+  `RESORT_AFTER`, even when the order is the same, so a project crossing
+  the three-day line changes its side of the divider.
+- **Listing is unchanged:** a project is listed only through its shown
+  plans, so one whose plans are all stale Drafts is not listed, even
+  with an agent working in its folder.
