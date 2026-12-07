@@ -46,8 +46,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use flankr_companion::policy::{
-    CardActivity, CardPlace, PlanGroup, PlanPlacement, PlanQuestion, PolicyAgentLink,
-    PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
+    CardActivity, CardPlace, PLAN_FRESH_SECS, PlanGroup, PlanPlacement, PlanQuestion,
+    PolicyAgentLink, PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
     SUBAGENT_RECENT_SECS, SpecPrompt, SubagentRow, card_place, has_allocated_session, in_project,
     order_projects, policy_shown, project_active, shown_plans, spec_in_progress,
     spec_prompt_recipient, subagent_rows,
@@ -253,6 +253,10 @@ struct Event {
     came: Duration,
     /// When it closed, on the app's clock.
     closed: Option<Duration>,
+    /// When it was asked, in seconds since 1970: the daemon's time, else
+    /// the wall clock as it came (plan 20261116_02, the 2026-12-07 08:04
+    /// EST amendment, items 2 and 3).
+    asked: f64,
 }
 
 impl Event {
@@ -407,12 +411,31 @@ const ARROW_W: f32 = 48.0;
 /// The chevron's column at the left of a collapsible row, in points.
 const CHEVRON_W: f32 = 18.0;
 
+/// A plan card swiped to inactive (plan 20261116_02, the 2026-12-07 08:01
+/// EST amendment, item 3): its task state then, its event rows then, and
+/// the wall clock then. It holds until something new happens on the card.
+#[derive(Clone, Debug, PartialEq)]
+struct Swipe {
+    state: String,
+    keys: HashSet<String>,
+    at: f64,
+}
+
+/// A waiting input on a card (plan 20261116_02, the 2026-12-07 08:04 EST
+/// amendment): a question, or a confirmation or policy ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    Question,
+    Confirm,
+}
+
 /// What a swipe hides (the 2026-11-13 01:07 EST amendment, items 2 and 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Hide {
     /// An event row, by its identity.
     Event(String),
-    /// A plan's group, by its path.
+    /// A plan's card, by its path: made inactive (the 2026-12-07 08:01
+    /// EST amendment, item 3), not hidden.
     Task(String),
 }
 
@@ -492,8 +515,12 @@ pub struct PlanList {
     dirty: bool,
     /// Event rows swiped away, by identity.
     hidden_events: HashSet<String>,
-    /// Tasks swiped away: their state then and their event rows then.
-    hidden_tasks: HashMap<String, (String, HashSet<String>)>,
+    /// Plan cards swiped to inactive (plan 20261116_02, the 2026-12-07
+    /// 08:01 EST amendment, item 3), by path, for the app's run.
+    swiped: HashMap<String, Swipe>,
+    /// Each project's newest activity as last sorted, by root: kept while
+    /// a finger was down in the last [`RESORT_AFTER`], as the order is.
+    newest_kept: HashMap<String, Option<f64>>,
     /// How many are hidden in the layout.
     hidden: usize,
     gesture: Option<Gesture>,
@@ -551,7 +578,8 @@ impl PlanList {
             now: Duration::ZERO,
             dirty: true,
             hidden_events: HashSet::new(),
-            hidden_tasks: HashMap::new(),
+            swiped: HashMap::new(),
+            newest_kept: HashMap::new(),
             hidden: 0,
             gesture: None,
             pull: 0.0,
@@ -670,6 +698,9 @@ impl PlanList {
                 daemon_time,
                 came: self.now,
                 closed: None,
+                asked: at
+                    .and_then(flankr_companion::cross::rfc3339_secs)
+                    .unwrap_or_else(|| self.wall()),
             },
         );
     }
@@ -717,9 +748,11 @@ impl PlanList {
             self.confirm_panes.insert(id, pane.clone());
         }
         let now = self.now;
+        let asked = flankr_companion::cross::rfc3339_secs(&d.at).unwrap_or_else(|| self.wall());
         self.push(
             &pane,
             Event {
+                asked,
                 kind: EventKind::Decision(d),
                 daemon_time: time.is_some(),
                 time,
@@ -752,15 +785,6 @@ impl PlanList {
             self.pressed.insert(key);
             self.relayout();
         }
-    }
-
-    /// The groups to draw: the plugin's joined to the agents, or one
-    /// **Not on a plan** group.
-    fn groups(&self) -> Vec<PlanGroup> {
-        self.projects(&self.projects_order)
-            .into_iter()
-            .flat_map(|p| p.plans)
-            .collect()
     }
 
     /// The groups by project, the projects in `order` first: of the
@@ -821,7 +845,6 @@ impl PlanList {
         // ones shown, in order.
         let mut cards: Vec<(String, Option<Card>)> = Vec::new();
         let mut shown: Vec<String> = Vec::new();
-        let mut hidden_tasks = 0;
         // The pull's line, while pulled or refreshing.
         let pull_h = if self.refreshing.is_some() {
             PULL_ARM * s
@@ -871,7 +894,8 @@ impl PlanList {
         }
         // Sorted again by activity once no finger has been down for
         // RESORT_AFTER; else in the order kept.
-        if self.since_touch >= RESORT_AFTER || self.projects_order.is_empty() {
+        let resort = self.since_touch >= RESORT_AFTER || self.projects_order.is_empty();
+        if resort {
             self.projects_order = self
                 .projects(&[])
                 .iter()
@@ -923,22 +947,31 @@ impl PlanList {
         for project in &projects {
             let root = project.key();
             let mut heading = project.project.is_some();
-            newest.push(self.newest_activity(project, wall));
+            // Kept as last sorted while a finger was down (RESORT_AFTER).
+            newest.push(match self.newest_kept.get(root) {
+                Some(kept) if !resort => *kept,
+                _ => self.newest_activity(project, wall),
+            });
             let mut units: Vec<(String, CardActivity)> = Vec::new();
             for g in &project.plans {
                 if g.plan.is_none() && g.agents.is_empty() {
                     continue;
                 }
                 if let Some(p) = &g.plan {
-                    if let Some((sig, keys)) = self.hidden_tasks.get(&p.path) {
-                        let now_keys = self.event_keys(g);
-                        if *sig == task_state(p, g) && now_keys.is_subset(keys) {
-                            hidden_tasks += 1;
-                            continue;
-                        }
+                    // A card swiped to inactive stays so until something new
+                    // happens on it (the 2026-12-07 08:01 EST amendment,
+                    // item 3).
+                    let swiped = self.swipe_holds(g);
+                    if !swiped && self.swiped.contains_key(&p.path) {
                         back.push(p.path.clone());
                     }
-                    let activity = self.plan_activity(g, root);
+                    let mut activity = self.plan_activity(g, root);
+                    if swiped {
+                        activity = CardActivity {
+                            allocated: activity.allocated,
+                            ..CardActivity::default()
+                        };
+                    }
                     let compact = card_place(&activity) == CardPlace::Compact;
                     // Every plan here is one `place_plans` shows (plan
                     // 20261206_03, 2 item 1).
@@ -946,7 +979,7 @@ impl PlanList {
                     if spec {
                         spec_paths.push(p.path.clone());
                     }
-                    let key = format!("plan:{}:{spec}:{compact}", p.path);
+                    let key = format!("plan:{}:{spec}:{swiped}:{compact}", p.path);
                     let card = self.card(&key, || {
                         self.plan_card(g, activity.active(), compact, spec, wall, w)
                     });
@@ -999,7 +1032,17 @@ impl PlanList {
         let mut order = order_projects(&projects, &active);
         // The inactive ones by newest activity (the 23:21 EST amendment,
         // item 3).
+        // The active ones too (the 2026-12-07 08:01 EST amendment, item 2).
         order_inactive(&mut order.order, &projects, &active, &newest);
+        let all_active: Vec<bool> = active.iter().map(|a| !a).collect();
+        order_inactive(&mut order.order, &projects, &all_active, &newest);
+        if resort {
+            self.newest_kept = projects
+                .iter()
+                .zip(&newest)
+                .map(|(p, n)| (p.key().to_string(), *n))
+                .collect();
+        }
         let mut state: HashMap<String, (bool, bool)> = HashMap::new();
         for (n, &i) in order.order.iter().enumerate() {
             if order.divider == Some(n) {
@@ -1092,7 +1135,9 @@ impl PlanList {
             }
         }
         self.cache.retain(|k, _| considered.contains(k));
-        let hidden = hidden_tasks + self.cache.values().map(|c| c.hidden).sum::<usize>();
+        // Plan cards are no longer hidden (the 2026-12-07 08:01 EST
+        // amendment, item 3): only event rows count.
+        let hidden = self.cache.values().map(|c| c.hidden).sum::<usize>();
         if hidden > 0 {
             let key = format!("hidden:{hidden}");
             if let Some(card) = self.card(&key, || {
@@ -1111,7 +1156,7 @@ impl PlanList {
             shown.push(key);
         }
         for path in back {
-            self.hidden_tasks.remove(&path);
+            self.swiped.remove(&path);
         }
         // Each top is the sum of the heights above it.
         let mut y = 0.0;
@@ -1197,7 +1242,7 @@ impl PlanList {
                 }
             }
             for (agent, _) in &g.agents {
-                let (items, n) = self.event_rows(agent, inner, y);
+                let (items, n) = self.event_rows(agent, inner, y, self.swipe_holds(g));
                 hidden += n;
                 if let Some(last) = items.last() {
                     y = last.rect.y + last.rect.h;
@@ -1253,7 +1298,7 @@ impl PlanList {
             y += item.rect.h;
             blocks.push(item);
         }
-        let (items, hidden) = self.event_rows(a, inner, y);
+        let (items, hidden) = self.event_rows(a, inner, y, false);
         if let Some(last) = items.last() {
             y = last.rect.y + last.rect.h;
         }
@@ -1354,15 +1399,30 @@ impl PlanList {
             Hide::Event(k) => {
                 self.hidden_events.insert(k);
             }
+            // An active card goes inactive; a swipe on an inactive one does
+            // nothing (the 2026-12-07 08:01 EST amendment, item 3).
             Hide::Task(path) => {
-                let groups = self.groups();
-                if let Some(g) = groups
-                    .iter()
-                    .find(|g| g.plan.as_ref().is_some_and(|p| p.path == path))
-                {
-                    let sig = task_state(g.plan.as_ref().unwrap(), g);
-                    self.hidden_tasks.insert(path, (sig, self.event_keys(g)));
+                if self.swiped.contains_key(&path) {
+                    return;
                 }
+                let projects = self.projects(&self.projects_order);
+                let Some((root, g)) = projects.iter().find_map(|pr| {
+                    pr.plans
+                        .iter()
+                        .find(|g| g.plan.as_ref().is_some_and(|p| p.path == path))
+                        .map(|g| (pr.key(), g))
+                }) else {
+                    return;
+                };
+                if !self.plan_activity(g, root).active() {
+                    return;
+                }
+                let swipe = Swipe {
+                    state: task_state(g.plan.as_ref().unwrap(), g),
+                    keys: self.event_keys(g),
+                    at: self.wall(),
+                };
+                self.swiped.insert(path, swipe);
             }
         }
         self.relayout();
@@ -2441,6 +2501,96 @@ impl PlanList {
             .map(|(_, serial)| serial)
     }
 
+    /// Whether `g`'s card is swiped to inactive and stays so (the
+    /// 2026-12-07 08:01 EST amendment, item 3): nothing new since the
+    /// swipe, no new event row or waiting input, the same task state, and
+    /// no agent of it active after the swipe.
+    fn swipe_holds(&self, g: &PlanGroup) -> bool {
+        let Some(p) = &g.plan else {
+            return false;
+        };
+        let Some(swipe) = self.swiped.get(&p.path) else {
+            return false;
+        };
+        swipe.state == task_state(p, g)
+            && self.event_keys(g).is_subset(&swipe.keys)
+            && !g.agents.iter().any(|(a, _)| {
+                flankr_companion::policy::last_activity_secs(a).is_some_and(|t| t > swipe.at)
+            })
+    }
+
+    /// When `a`'s waiting question was asked (the 2026-12-07 08:04 EST
+    /// amendment, item 1): its pending question's `ts`, else, for a turn
+    /// asking, the agent's last activity; as "HH:MM" and in seconds.
+    fn question_asked(&self, a: &AgentInfo) -> (Option<String>, Option<f64>) {
+        if let Some(q) = a.session.as_ref().and_then(|s| s.pending_question.as_ref()) {
+            return (clock(&q.ts), flankr_companion::cross::rfc3339_secs(&q.ts));
+        }
+        let wall = self.wall();
+        (
+            a.last_activity.as_deref().and_then(clock),
+            age_secs(a, wall).map(|t| wall - t),
+        )
+    }
+
+    /// When the open confirmation `id` on `pane` was asked.
+    fn confirm_asked(&self, pane: &str, id: u64) -> Option<f64> {
+        self.events.get(pane)?.iter().find_map(|e| match &e.kind {
+            EventKind::Confirmation { confirm_id, .. } if *confirm_id == id => Some(e.asked),
+            EventKind::Decision(d) if d.confirm_id == Some(id) => Some(e.asked),
+            _ => None,
+        })
+    }
+
+    /// `a`'s waiting inputs and when each was asked: its question, its
+    /// open confirmations, and its policy's waiting ask (the link's last
+    /// decision, or its newest decision event).
+    fn waiting_inputs(
+        &self,
+        a: &AgentInfo,
+        link: Option<&PolicyAgentLink>,
+    ) -> Vec<(Waiting, Option<f64>)> {
+        let mut out = Vec::new();
+        if question_of(a).is_some() {
+            out.push((Waiting::Question, self.question_asked(a).1));
+        }
+        for (id, p) in &self.confirm_panes {
+            if *p == a.pane_id && self.confirms.get(id).is_some_and(Option::is_none) {
+                out.push((Waiting::Confirm, self.confirm_asked(p, *id)));
+            }
+        }
+        let newest = self.newest_decision(&a.pane_id);
+        let event_ask = self.events.get(&a.pane_id).and_then(|l| {
+            l.iter().find_map(|e| match &e.kind {
+                EventKind::Decision(d)
+                    if d.decision == "ask" && newest == Some(d.summary_serial) =>
+                {
+                    Some(e.asked)
+                }
+                _ => None,
+            })
+        });
+        if let Some(t) = event_ask {
+            out.push((Waiting::Confirm, Some(t)));
+        } else if let Some(d) = link
+            .and_then(|l| l.last_decision.as_ref())
+            .filter(|d| d.decision == "ask")
+        {
+            out.push((
+                Waiting::Confirm,
+                flankr_companion::cross::rfc3339_secs(&d.at),
+            ));
+        }
+        out
+    }
+
+    /// Whether a waiting input asked at `asked` is drawn as the dim line
+    /// (the 2026-12-07 08:04 EST amendment, item 3): on a swiped card, or
+    /// asked more than three days ago. One with no time is drawn in full.
+    fn input_dim(&self, asked: Option<f64>, swiped: bool) -> bool {
+        swiped || asked.is_some_and(|t| self.wall() - t > PLAN_FRESH_SECS)
+    }
+
     /// What makes a plan's card and its project active (plan 20261116_02,
     /// 2.4 item 1), and whether it has an allocated session under `root`.
     fn plan_activity(&self, g: &PlanGroup, root: &str) -> CardActivity {
@@ -2472,7 +2622,8 @@ impl PlanList {
     /// 20261116_02, the 23:21 EST amendment, item 3): the latest of the
     /// `updated_at` of the plugin's plans in its root and of its sessions'
     /// last activity (its plans' agents and every agent whose directory
-    /// lies in its root, shells left out); `None` with neither.
+    /// lies in its root, shells left out), and of its waiting inputs'
+    /// asked times; `None` with none.
     fn newest_activity(&self, project: &ProjectGroup, wall: f64) -> Option<f64> {
         let root = project.project.as_ref()?.root.as_str();
         let plans = self
@@ -2490,12 +2641,30 @@ impl PlanList {
                     .iter()
                     .filter(|a| !root.is_empty() && in_project(a, root)),
             )
-            .filter(|a| a.agent != "shell")
-            .filter_map(|a| age_secs(a, wall).map(|t| wall - t));
-        plans.chain(sessions).reduce(f64::max)
+            .filter(|a| a.agent != "shell");
+        let mut times: Vec<f64> = plans.collect();
+        for a in sessions {
+            times.extend(age_secs(a, wall).map(|t| wall - t));
+        }
+        // Waiting inputs at the time they were asked (the 2026-12-07 08:04
+        // EST amendment, item 2).
+        for g in &project.plans {
+            for (a, link) in &g.agents {
+                times.extend(
+                    self.waiting_inputs(a, link.as_ref())
+                        .into_iter()
+                        .filter_map(|(_, t)| t),
+                );
+            }
+        }
+        times.into_iter().reduce(f64::max)
     }
 
+    /// The confirmations and questions waiting on `g`'s card that are
+    /// drawn in full: a dim one has no badge (the 2026-12-07 08:01 EST
+    /// amendment, item 4).
     fn waiting(&self, g: &PlanGroup) -> (usize, usize) {
+        let swiped = self.swipe_holds(g);
         let mut confirms = 0;
         let mut questions = 0;
         for (a, _) in &g.agents {
@@ -2503,10 +2672,12 @@ impl PlanList {
                 .confirm_panes
                 .iter()
                 .filter(|(id, p)| {
-                    *p == &a.pane_id && self.confirms.get(id).is_some_and(Option::is_none)
+                    *p == &a.pane_id
+                        && self.confirms.get(id).is_some_and(Option::is_none)
+                        && !self.input_dim(self.confirm_asked(p, **id), swiped)
                 })
                 .count();
-            if question_of(a).is_some() {
+            if question_of(a).is_some() && !self.input_dim(self.question_asked(a).1, swiped) {
                 questions += 1;
             }
         }
@@ -2612,7 +2783,19 @@ impl PlanList {
     /// each a section of the card (plan 20261116_02, 2.2 item 3): its time,
     /// its text wrapped, then its buttons under the text, the section
     /// owning the whole span; and how many were left out, swiped away.
-    fn event_rows(&self, a: &AgentInfo, inner: Inner, mut y: f32) -> (Vec<Item>, usize) {
+    ///
+    /// A waiting input on a `swiped` card, or asked more than three days
+    /// ago, is one dim line, "? Asking" or "? Confirm", with no buttons;
+    /// its tap opens the agent (the 2026-12-07 08:01 EST amendment, item
+    /// 4, and 08:04 EST, item 3). A question is an event row, "Asked ·
+    /// <question> · <time>" (08:04 EST, item 1).
+    fn event_rows(
+        &self,
+        a: &AgentInfo,
+        inner: Inner,
+        mut y: f32,
+        swiped: bool,
+    ) -> (Vec<Item>, usize) {
         let s = self.s;
         let x = inner.x;
         let mut rows: Vec<RowSpec> = Vec::new();
@@ -2632,6 +2815,26 @@ impl PlanList {
                 continue;
             }
             let open = e.open(&self.confirms);
+            // A waiting confirmation or ask, dim: its one line.
+            let waiting = match &e.kind {
+                EventKind::Confirmation { .. } => open,
+                EventKind::Decision(d) => {
+                    (d.decision == "continue" && open)
+                        || (d.decision == "ask" && newest == Some(d.summary_serial))
+                }
+            };
+            if waiting && self.input_dim(Some(e.asked), swiped) {
+                rows.push((
+                    None,
+                    true,
+                    String::new(),
+                    theme().dim,
+                    Vec::new(),
+                    e.key(&a.pane_id),
+                    Some(copy::TASKS_INDICATOR_CONFIRM.text),
+                ));
+                continue;
+            }
             let (label, colour, buttons) = match &e.kind {
                 EventKind::Confirmation {
                     confirm_id,
@@ -2715,40 +2918,52 @@ impl PlanList {
                 colour,
                 buttons,
                 e.key(&a.pane_id),
+                None,
             ));
         }
-        // The open question: its time is its own; it sorts by it among
-        // the rest only as it came, so it goes last, as the newest.
+        // The open question, as an event with the time it was asked: it
+        // goes last, as the newest.
         if let Some(q) = question_of(a) {
+            let (time, asked) = self.question_asked(a);
+            let mut text = format!("{} \u{b7} {q}", copy::TASKS_ASKED.text);
+            if let Some(t) = time {
+                text.push_str(&format!(" \u{b7} {t}"));
+            }
+            let dim = self.input_dim(asked, swiped);
             rows.push((
                 None,
                 true,
-                format!("{} \u{b7} {q}", copy::TASKS_ASKING.text),
-                theme().question,
-                vec![
-                    (
-                        copy::TASKS_YES.text.to_string(),
-                        ListHit::Answer {
-                            pane_id: a.pane_id.clone(),
-                            yes: true,
-                        },
-                    ),
-                    (
-                        copy::TASKS_NO.text.to_string(),
-                        ListHit::Answer {
-                            pane_id: a.pane_id.clone(),
-                            yes: false,
-                        },
-                    ),
-                ],
+                text,
+                if dim { theme().dim } else { theme().question },
+                if dim {
+                    Vec::new()
+                } else {
+                    vec![
+                        (
+                            copy::TASKS_YES.text.to_string(),
+                            ListHit::Answer {
+                                pane_id: a.pane_id.clone(),
+                                yes: true,
+                            },
+                        ),
+                        (
+                            copy::TASKS_NO.text.to_string(),
+                            ListHit::Answer {
+                                pane_id: a.pane_id.clone(),
+                                yes: false,
+                            },
+                        ),
+                    ]
+                },
                 question_key(&a.pane_id, &q),
+                dim.then_some(copy::TASKS_INDICATOR_ASKING.text),
             ));
         }
         let mut out = Vec::new();
         let mut hidden = 0;
         let px = DIM_PT * s;
         let (bw, bh, gap) = (BUTTON_W * s, BUTTON_H * s, BUTTON_GAP * s);
-        for (time, daemon_time, text, colour, buttons, key) in rows {
+        for (time, daemon_time, text, colour, buttons, key, indicator) in rows {
             if self.hidden_events.contains(&key) {
                 hidden += 1;
                 continue;
@@ -2773,9 +2988,30 @@ impl PlanList {
                 None => 0.0,
             };
             let cols = crate::agent::columns(inner.w - lead, px);
-            for l in crate::agent::wrap_hard(&text, cols) {
+            for l in crate::agent::wrap_hard(&text, cols)
+                .into_iter()
+                .filter(|l| !l.is_empty())
+            {
                 texts.push((l, [x + lead, ty], px, colour));
                 ty += line_h(px);
+            }
+            // The dim line of a waiting input, at the card's text size,
+            // in its secondary ink; a tap opens the agent.
+            if let Some(label) = indicator {
+                let lpx = LINE_PT * s;
+                texts.push((label.to_string(), [x, ty], lpx, theme().dim));
+                ty += line_h(lpx);
+                let end = ty + 4.0 * s;
+                let rect = Rect::new(inner.panel_x, top, inner.panel_w, end - top);
+                out.push(Item {
+                    rect,
+                    texts,
+                    taps: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
+                    key: Some(Hide::Event(key)),
+                    ..Default::default()
+                });
+                y = end;
+                continue;
             }
             let mut fills = Vec::new();
             let mut hits = Vec::new();
@@ -2942,7 +3178,6 @@ impl PlanList {
                     }
                     ListHit::ShowHidden => {
                         self.hidden_events.clear();
-                        self.hidden_tasks.clear();
                         self.relayout();
                     }
                     _ => {}
@@ -3126,7 +3361,8 @@ impl PlanList {
 
 /// An event row before it is placed: its time, whether the daemon gave
 /// it, its text and colour, and its buttons.
-/// And the identity a swipe hides it by.
+/// And the identity a swipe hides it by, and, for a waiting input drawn
+/// dim, its one line ("? Asking", "? Confirm").
 type RowSpec = (
     Option<String>,
     bool,
@@ -3134,6 +3370,7 @@ type RowSpec = (
     [f32; 4],
     Vec<(String, ListHit)>,
     String,
+    Option<&'static str>,
 );
 
 /// A project's cards as placed (plan 20261116_02, 2.4): whether it has a
@@ -3942,8 +4179,7 @@ mod tests {
         l.confirm_opened("p1", 7, "continue", "plugin:policy", None);
         assert!(
             l.texts().contains(
-                &"step 3 of 9 \u{b7} claude \u{b7} w \u{b7} policy: continue 21:30"
-                    .to_string()
+                &"step 3 of 9 \u{b7} claude \u{b7} w \u{b7} policy: continue 21:30".to_string()
             ),
             "{:?}",
             l.texts()
@@ -4253,7 +4489,9 @@ mod tests {
         );
     }
 
-    /// Item 3.
+    /// Item 3, as the 2026-12-07 08:01 EST amendment's item 3 changes it:
+    /// a swiped task goes inactive, behind its project's disclosure, not
+    /// hidden, until a new event or a state change.
     #[test]
     fn a_swiped_task_comes_back_on_a_new_event_or_a_state_change() {
         let mut l = list();
@@ -4263,7 +4501,7 @@ mod tests {
         assert_eq!(drag(&mut l, 1, start, [start[0] - 400.0, start[1]]), None);
         assert!(
             !l.texts().contains(&"Plan policy agent".to_string()),
-            "hidden"
+            "behind the disclosure"
         );
         // Only the project title's arrow still opens p1.
         assert!(
@@ -4271,7 +4509,9 @@ mod tests {
                 .iter()
                 .any(|(r, h)| *h == ListHit::Agent("p1".into()) && r.w > 48.0 * 2.0)
         );
-        assert_eq!(l.hidden(), 1);
+        // Not hidden: listed as an inactive card.
+        assert_eq!(l.hidden(), 0);
+        assert!(l.texts().contains(&"1 inactive".to_string()));
         // The same state again: still hidden.
         l.set_overview(Some(overview()), Grouping::ByPlan);
         assert!(!l.texts().contains(&"Plan policy agent".to_string()));
@@ -5439,6 +5679,250 @@ mod tests {
         );
         assert!(!l.hits().iter().any(|(_, h)| *h == ListHit::SpecPromptSend));
         assert_eq!(l.change_send("21:40"), None);
+        check_layout(&l);
+    }
+
+    /// An agent asking `question`, last active at `last`, its session's
+    /// pending question asked at `ts`.
+    fn asking(pane: &str, question: &str, last: &str, ts: Option<&str>) -> AgentInfo {
+        let mut extra = json!({"turn": {"state": "asking", "question": question},
+                               "last_activity": last});
+        if let Some(ts) = ts {
+            extra["session"] =
+                json!({"matched": "id", "pending_question": {"text": question, "ts": ts}});
+        }
+        agent(pane, extra)
+    }
+
+    /// A plan row of project `root` with `pane` linked to it.
+    fn linked_row(
+        path: &str,
+        root: &str,
+        status: &str,
+        updated: &str,
+        pane: &str,
+    ) -> PolicyPlanGroup {
+        let mut v = plan_row(path, root, status, Some(updated));
+        v["agents"] = json!([{"pane_id": pane, "linked_by": "pinned"}]);
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Plan 20261116_02, the 2026-12-07 08:04 EST amendment, item 1: a
+    /// waiting question is an event row with the time it was asked, its
+    /// pending question's `ts`, else the agent's last activity.
+    #[test]
+    fn a_waiting_question_is_an_event_row_with_its_asked_time() {
+        let mut l = list();
+        let mut agents = l.agents.clone();
+        agents[1] = asking(
+            "p2",
+            "Shall I go on?",
+            "2026-11-14T19:59:00Z",
+            Some("2026-11-14T14:58:00-05:00"),
+        );
+        l.set_agents(&agents);
+        let t = l.texts();
+        assert!(
+            t.contains(&"Asked \u{b7} Shall I go on? \u{b7} 14:58".to_string()),
+            "{t:?}"
+        );
+        // Known from its turn only: its last activity.
+        agents[1] = asking("p2", "Shall I go on?", "2026-11-14T19:59:00Z", None);
+        l.set_agents(&agents);
+        assert!(
+            l.texts()
+                .contains(&"Asked \u{b7} Shall I go on? \u{b7} 19:59".to_string()),
+            "{:?}",
+            l.texts()
+        );
+        check_layout(&l);
+    }
+
+    /// `list` with a second project, old, whose only activity is q1's
+    /// question asked at `ts` on an In implementation plan.
+    fn with_old_question(ts: &str) -> PlanList {
+        let mut l = list();
+        let mut o = overview();
+        o.plans.push(linked_row(
+            "OLDQ",
+            "/r/old",
+            "In implementation",
+            "2026-11-01T10:00:00Z",
+            "q1",
+        ));
+        let mut agents = l.agents.clone();
+        agents.push(asking("q1", "Ship it?", ts, Some(ts)));
+        l.set_agents(&agents);
+        l.set_overview(Some(o), Grouping::ByPlan);
+        l
+    }
+
+    /// The 08:04 EST amendment, items 2 and 3, and its Done when: a project
+    /// whose only activity is a week-old question is active, sorts after
+    /// the active project with recent activity, still above any divider,
+    /// and its card shows the question's row and the dim line, with no
+    /// buttons; the dim line's tap opens the agent.
+    #[test]
+    fn a_week_old_question_is_active_last_and_a_dim_line() {
+        let mut l = with_old_question("2026-11-07T20:00:00Z");
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x == k);
+        let flankr = at(&l, "project:/r/flankr:true").unwrap();
+        let old = at(&l, "project:/r/old:true").expect("active, open");
+        assert!(flankr < old, "{:?}", l.order);
+        assert_eq!(at(&l, "divider"), None, "both active");
+        let t = l.texts();
+        assert!(
+            t.contains(&"Asked \u{b7} Ship it? \u{b7} 20:00".to_string()),
+            "{t:?}"
+        );
+        assert!(t.contains(&"? Asking".to_string()), "{t:?}");
+        assert!(
+            !l.hits()
+                .iter()
+                .any(|(_, h)| matches!(h, ListHit::Answer { pane_id, .. } if pane_id == "q1"))
+        );
+        // No badge for it on its card.
+        let (card, _) = card_with(&l, "OLDQ");
+        let header = blocks(card)[0];
+        assert!(!header.texts.iter().any(|t| t.0 == "1" && t.3 == theme().bg));
+        let r = l
+            .hits()
+            .into_iter()
+            .filter(|(_, h)| *h == ListHit::Agent("q1".into()))
+            .min_by(|a, b| (a.0.w * a.0.h).total_cmp(&(b.0.w * b.0.h)))
+            .unwrap()
+            .0;
+        assert_eq!(tap(&mut l, r.center()), Some(ListHit::Agent("q1".into())));
+        check_layout(&l);
+    }
+
+    /// The 08:04 EST amendment, item 3: a question asked within three days
+    /// is drawn in full, with its buttons.
+    #[test]
+    fn a_question_within_three_days_is_drawn_in_full() {
+        let l = with_old_question("2026-11-12T20:00:00Z");
+        assert!(!l.texts().contains(&"? Asking".to_string()));
+        for yes in [true, false] {
+            assert!(l.hits().iter().any(|(_, h)| *h
+                == ListHit::Answer {
+                    pane_id: "q1".into(),
+                    yes
+                }));
+        }
+        check_layout(&l);
+    }
+
+    /// The 08:01 EST amendment, item 2: active projects are ordered by
+    /// their newest activity, newest first, ties by name; Not on a plan
+    /// stays last.
+    #[test]
+    fn active_projects_are_ordered_newest_activity_first() {
+        let mut l = list();
+        let row = |name: &str, updated: &str| {
+            let mut v = plan_row(name, &format!("/r/{name}"), "Draft", Some(updated));
+            v["task"] = json!(true);
+            serde_json::from_value::<PolicyPlanGroup>(v).unwrap()
+        };
+        let o = PolicyOverview {
+            plans: vec![
+                row("beta", "2026-11-14T10:00:00Z"),
+                row("alpha", "2026-11-14T10:00:00Z"),
+                row("zeta", "2026-11-14T12:00:00Z"),
+            ],
+            ..overview()
+        };
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let at = |k: &str| l.order.iter().position(|x| x.starts_with(k)).unwrap();
+        let (zeta, alpha, beta) = (
+            at("project:/r/zeta:"),
+            at("project:/r/alpha:"),
+            at("project:/r/beta:"),
+        );
+        assert!(zeta < alpha && alpha < beta, "{:?}", l.order);
+        assert!(beta < at("rest:"), "{:?}", l.order);
+        assert_eq!(l.order.iter().position(|x| x == "divider"), None);
+    }
+
+    /// The 08:01 EST amendment, item 3, with 08:04 EST's item 3, and the
+    /// Done when: a swiped active card goes inactive and stays listed;
+    /// its project, with no other active card, moves below the divider;
+    /// its waiting question is the dim line; a swipe on it again does
+    /// nothing; and a new event, or its agent's activity after the swipe,
+    /// makes it active again.
+    #[test]
+    fn a_swiped_card_goes_inactive_until_something_new() {
+        let mut l = list();
+        let mut o = overview();
+        o.plans.push(linked_row(
+            "SOLO",
+            "/r/solo",
+            "Draft",
+            "2026-11-14T19:00:00Z",
+            "s1",
+        ));
+        let mut agents = l.agents.clone();
+        agents.push(asking("s1", "Go?", "2026-11-14T19:30:00Z", None));
+        l.set_agents(&agents);
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let path = "docs/design/SOLO.md".to_string();
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x == k);
+        assert!(
+            at(&l, "project:/r/solo:true").is_some(),
+            "active: {:?}",
+            l.order
+        );
+        assert_eq!(at(&l, "divider"), None);
+        // The swipe, from its header.
+        let r = rect_of(&l, &ListHit::Agent("s1".into()));
+        let start = [r.x + 30.0, r.y + 10.0];
+        assert_eq!(drag(&mut l, 1, start, [start[0] + 400.0, start[1]]), None);
+        let divider = at(&l, "divider").expect("a divider now");
+        let solo = at(&l, "project:/r/solo:false").expect("inactive, folded");
+        assert!(divider < solo, "{:?}", l.order);
+        assert_eq!(l.hidden(), 0, "not hidden");
+        check_layout(&l);
+        // Listed: behind its disclosure, its question the dim line.
+        fold_project(&mut l, "/r/solo");
+        assert!(
+            l.texts().contains(&"1 inactive".to_string()),
+            "{:?}",
+            l.texts()
+        );
+        open_inactive(&mut l);
+        let t = l.texts();
+        assert!(t.contains(&"SOLO".to_string()), "{t:?}");
+        assert!(t.contains(&"? Asking".to_string()), "{t:?}");
+        assert!(
+            !l.hits()
+                .iter()
+                .any(|(_, h)| matches!(h, ListHit::Answer { pane_id, .. } if pane_id == "s1"))
+        );
+        check_layout(&l);
+        // A swipe on it now does nothing.
+        let before = l.swiped.clone();
+        l.hide(Hide::Task(path.clone()));
+        assert_eq!(l.swiped, before);
+        // Its agent active after the swipe: active again.
+        let i = agents.iter().position(|a| a.pane_id == "s1").unwrap();
+        agents[i].last_activity = Some("2026-11-14T20:05:00Z".into());
+        l.set_agents(&agents);
+        assert!(at(&l, "project:/r/solo:true").is_some(), "{:?}", l.order);
+        assert!(l.hits().iter().any(|(_, h)| *h
+            == ListHit::Answer {
+                pane_id: "s1".into(),
+                yes: true
+            }));
+        // Swiped again, later; a new event brings it back.
+        l.set_wall(wall("2026-11-14T20:10:00Z"));
+        let r = rect_of(&l, &ListHit::Agent("s1".into()));
+        let start = [r.x + 30.0, r.y + 10.0];
+        drag(&mut l, 2, start, [start[0] + 400.0, start[1]]);
+        // Below the divider again; open, as the owner left it.
+        let solo = at(&l, "project:/r/solo:true").unwrap();
+        assert!(at(&l, "divider").is_some_and(|d| d < solo), "{:?}", l.order);
+        l.confirm_opened("s1", 50, "git push", "paired:phone", None);
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+        assert!(l.swiped.is_empty());
         check_layout(&l);
     }
 }

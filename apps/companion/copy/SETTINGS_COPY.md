@@ -1087,3 +1087,20 @@ anything is sent.
 - [abc] time: HH:MM
 - text: |
     Sent "{{ [abc] label }}" at {{ [abc] time }}
+
+A waiting input on a card (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md,
+the 2026-12-07 08:01 and 08:04 EST amendments): a question as an event
+row, "Asked · <question> · <time>"; and, on a swiped card or asked more
+than three days ago, one dim line.
+
+# [Copy] tasks_asked
+
+- text: Asked
+
+# [Copy] tasks_indicator_asking
+
+- text: ? Asking
+
+# [Copy] tasks_indicator_confirm
+
+- text: ? Confirm

@@ -607,3 +607,18 @@ These changes came before the app had version numbers.
   such as "claude · flankr-desktop", under its project. Before, every
   worktree showed the repository's name, and an agent that moved into a
   worktree after starting showed none.
+
+## 0.8.13 — 2026-12-07
+
+**Changed**
+- On the active tasks screen, a waiting question shows when it was
+  asked: "Asked · <question> · <time>".
+- Active projects are listed with the most recent activity first, and an
+  old waiting question counts from when it was asked, so a project whose
+  only news is an old question sits below the busy ones.
+- A question or approval waiting more than three days is a quiet dim
+  "? Asking" or "? Confirm" line with no buttons; tapping it opens the
+  agent.
+- Swiping a card away no longer hides it: it becomes inactive, folding
+  below the dotted line if its project has nothing else going on, and
+  comes back when something new happens on it.
