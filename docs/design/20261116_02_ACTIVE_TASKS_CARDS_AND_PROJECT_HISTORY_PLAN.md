@@ -358,3 +358,50 @@ grabs notice".
      project moves below the divider when it was its only active card;
    - a new event or activity after the swipe makes the card active
      again.
+
+## Amendment — 2026-12-07 08:04 EST: a waiting question as a dated event, and three days as priority
+
+On the owner's instruction, verbatim: "we should see an event when the
+question was asked, it's not just a state, this will tell us if it's
+recent. the three day rule shouldn't be a hard rule, but a
+prioritization on the active tasks pane". The owner agreed to the
+proposal of items 1 to 4 below.
+
+1. **A waiting question is an event (adds to decision 2.2).** A
+   question waiting on the owner is drawn on its card as an event row
+   with the time it was asked, "Asked · <question> · <time>", its time
+   written as the card's other event rows write theirs. The time is the
+   session's pending question's `ts` (`PendingQuestion::ts`, RFC 3339).
+   A question known only from the agent's turn (`Turn::Asking`, no
+   pending question) takes the agent's last activity time. Confirmations
+   and policy asks keep their event rows and times as now.
+2. **No hard three-day rule (replaces the 08:01 EST amendment's
+   item 1).** A waiting question, confirmation or ask makes its card and
+   project active, as decision 2.4 item 1 says, whatever its age. For
+   the order of active projects (the 08:01 EST amendment, item 2), a
+   waiting input counts as activity at the time it was asked, not at the
+   present. So a project whose only activity is a question from a week
+   ago sorts last among the active projects, still above the divider.
+   `newest_activity` takes the asked times in with its other times.
+3. **Older than three days, it is an indicator (replaces the 08:01 EST
+   amendment's item 4 "by item 1's age limit").** A waiting input asked
+   more than three days ago is drawn as item 4's dim line ("? Asking",
+   "? Confirm"), without buttons, its tap opening the agent; item 1's
+   event row still says when it was asked. A newer one is drawn in full
+   with its buttons. On a swiped card (the 08:01 EST amendment, item 3)
+   the dim line is drawn whatever its age.
+4. **Swiping is unchanged:** the 08:01 EST amendment's item 3 stands.
+5. **Done when (replaces the 08:01 EST amendment's item 5).** Tests in
+   the app's plan_list tests show:
+   - a waiting question's event row with its asked time;
+   - a project whose only activity is a week-old question is active,
+     sorts after an active project with recent activity, and its card
+     shows the dim line and no buttons;
+   - a question asked within three days is drawn in full with its
+     buttons;
+   - active projects are ordered newest activity first;
+   - a swiped active card becomes inactive and stays listed, its project
+     moves below the divider when it was its only active card, and its
+     waiting input is the dim line;
+   - a new event or activity after the swipe makes the card active
+     again.
