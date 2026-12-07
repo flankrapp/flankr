@@ -6000,3 +6000,28 @@ The app's 0.8.3 to 0.8.5 are not on this branch, so `apps/UPDATES.md`
 goes from 0.8.2 to 0.8.6. The companion app moves to libmorph 0.13.2
 and libmorph-build 0.5.8 with flankr-audio 0.5.2, turning on the same
 libmorph features as before.
+
+## 2026-12-07 08:12 EST — Active tasks cards, the 08:01 and 08:04 EST amendments: readings
+
+Plan: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`,
+its 2026-12-07 08:01 and 08:04 EST amendments (the app 0.8.13).
+
+- **The asked time** is at the end of the row's text, "Asked · <question>
+  · HH:MM", by the event rows' own clock, not in their left time column.
+- **An old or swiped question** keeps its Asked row, dim and without
+  buttons, followed by "? Asking", as one block whose tap opens the
+  agent. An old confirmation or ask is the single "? Confirm" line. Dim
+  inputs do not count toward the header's badges or the card's edge.
+- **No known asked time:** a question whose agent has no time is fresh
+  and drawn in full; a confirmation or decision without the daemon's
+  time takes the wall clock when it arrived; a policy ask known only
+  from the plan link uses that decision's `at`.
+- **Activity after a swipe** is only an RFC 3339 `last_activity` later
+  than the swipe; an older daemon's `idle_ms` is not used, since a stale
+  value would end the swipe by itself.
+- **The owner's fold wins over a swipe:** a project the owner opened
+  stays open when a swipe makes it inactive, and moves below the
+  divider.
+- **Newest-activity values** are kept as last sorted while a finger is
+  down, as the order already was.
+- **The three-day line** is read against the wall clock at each layout.
