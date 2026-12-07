@@ -437,3 +437,57 @@ question were the only active ones and came first. The owner agreed,
    within three days is active, and sorts before a project whose only
    activity is a week-old waiting question; with that agent last active
    four days ago, the project is inactive.
+
+## Amendment — 2026-12-07 08:54 EST: one age and priority score per project
+
+On the owner's instruction, verbatim: "it should be an overall
+age/priority score", and, to the proposal written here, "yes, flankr and
+flankr-desktop are actively being worked on. weite it". This replaces
+the 08:52 EST amendment, which was not implemented, and the rules below
+that it names.
+
+1. **The score (replaces decision 2.4 item 1's classification, the 23:21
+   EST amendment's item 3, the 08:01 EST amendment's item 2 and the
+   08:04 EST amendment's item 2).** Each project's score is a time in
+   seconds since 1970, its effective last activity: the newest of these
+   signals of the project.
+
+   | Signal | Counts as |
+   | --- | --- |
+   | An agent whose working folder lies in the project's root, linked to a plan or not, shells left out, working now | the present |
+   | Such an agent otherwise | its last activity, as `newest_activity` reads it |
+   | A plan's `updated_at` | that time |
+   | A waiting question, confirmation or policy ask on one of its cards | the time it was asked (the 08:04 EST amendment, item 1) plus one day |
+   | A plan card with an active task, or an actionable policy decision | its card's newest event time plus one day; with none, the plan's `updated_at` plus one day |
+
+   The one day is `PRIORITY_BOOST_SECS = 86 400`. A swiped card's
+   signals (the 08:01 EST amendment, item 3) count without it, until
+   the swipe ends.
+2. **Order.** Projects are ordered by score, newest first, ties and
+   projects with no score by name, those with none last. Not on a plan
+   stays last. Scores are kept as last sorted while a finger is down,
+   as the order already is.
+3. **The divider (replaces decision 2.4 item 2's "after the last active
+   project").** A project is active when its score is no more than three
+   days (`PLAN_FRESH_SECS`) before the present, and inactive otherwise.
+   The dotted divider goes between the last active project and the
+   first inactive one. Active projects start open and inactive ones
+   folded, the owner's fold winning, as the 23:21 EST amendment's item 2
+   says. A card's own activity (decision 2.4 item 4, the compact form
+   and the inactive-task disclosure) is unchanged.
+4. **Unchanged:** the dim line for a waiting input asked more than three
+   days ago or on a swiped card (the 08:04 EST amendment, item 3), and
+   the asked-time event row (its item 1).
+5. **Done when (replaces the 08:52 EST amendment's item 3 and the 08:04
+   EST amendment's item 5 bullets on order and activity).** Tests in the
+   app's plan_list tests show:
+   - a project with an agent working now, linked to no plan, sorts
+     first and is active;
+   - a project whose only activity is a week-old question, with its
+     agent last active five days ago, is inactive, below the divider,
+     folded, with the dim line;
+   - a question asked yesterday puts its project above one whose agent
+     was last active an hour ago;
+   - a swiped card's question loses its day, and gets it back when the
+     swipe ends;
+   - with every project the same score, they are ordered by name.
