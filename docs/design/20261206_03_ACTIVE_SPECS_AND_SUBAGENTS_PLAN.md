@@ -559,3 +559,33 @@ the change rather than making it.
    answerable from the card, since nothing sends input to a subagent.
    Acceptable for now? Recommend yes; answering one is a later plan on
    the subagents plan's "messaging a subagent".
+
+## Amendment — 2026-12-06 22:31 EST: approved, with the recommended answers
+
+The owner approved this plan, verbatim: "approve the active specs and
+subagents plan". It was put to the owner as approval with the
+recommended answer to each open question, which are now decisions:
+
+1. **In progress (open question 1):** decision 3.1 as written: a shown
+   Draft or In implementation plan with a linked agent, its task flag on,
+   or an amendment in the last 24 hours.
+2. **Questions from those specs (open question 2):** decision 3.2 as
+   written: both the plan's unanswered Open questions items and the
+   questions its agents ask. A plan's open questions do not count as
+   owner input when projects are ordered.
+3. **Who receives a change prompt (open question 3):** the plan's
+   linked agent, by decision 3.4 item 4's order, and the project's main
+   agent when none is linked.
+4. **Default templates (open question 4):** none. With no
+   `spec_prompts` configured, no Change… button is shown; the three
+   examples stay commented out in `config.default.toml`.
+5. **The fixed tail (open question 5):** `SPEC_PROMPT_TAIL` cannot be
+   configured away.
+6. **Question prompts on a frozen plan (open question 6):** left to each
+   template's `statuses`.
+7. **A subagent's question (open question 7):** shown on its row, not
+   answerable from the card, for now.
+
+Its status stays Draft until the commit that starts step 1, which sets
+`In implementation` with its own amendment. Steps 4 to 6 wait for the
+active tasks cards plan's steps, as decision and step text say.
