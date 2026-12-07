@@ -491,3 +491,21 @@ that it names.
    - a swiped card's question loses its day, and gets it back when the
      swipe ends;
    - with every project the same score, they are ordered by name.
+
+## Amendment — 2026-12-07 08:55 EST: the waiting-input indicator's words and colour
+
+On the owner's instruction, verbatim: "something like 1 question from
+agent/Claude small text in yellow".
+
+1. **The indicator's text and look (replaces the 08:01 EST amendment's
+   item 4 "? Asking" and "? Confirm" wording, ink and size, as the 08:04
+   EST amendment's item 3 uses them).** Where a card draws its waiting
+   input as the indicator (asked more than three days ago, or on a
+   swiped card), it is one line, "N question from <agent>" or "N
+   questions from <agent>", with "confirmation" and "confirmations" for
+   a confirmation or a policy ask, one line per agent. <agent> is the
+   agent's shown name as the card names it (its `name`, else its kind,
+   "Claude"). It is drawn at the list's small size (`DIM_PT`, 11 pt) in
+   the yellow the app already uses for an agent waiting on the owner,
+   with no buttons, no badge and no sound. Its tap opens the agent, as
+   before. The Asked row (the 08:04 EST amendment, item 1) is unchanged.
