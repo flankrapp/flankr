@@ -1792,3 +1792,8 @@ The active specs and subagents plan, step 3. Additive, a patch under the
 
 - libmorph 0.13.0 → 0.13.1 (compatible) for the `morph` feature, with the
   companion app; the public audio API is unchanged.
+
+## flankr-audio 0.5.2 — 2026-12-06 (the commit tagged `flankr-audio-v0.5.2`)
+
+- libmorph 0.13.1 → 0.13.2 (compatible) for the `morph` feature, with the
+  companion app; the public audio API is unchanged.

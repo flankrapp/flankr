@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "flankr-audio"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cpal",
  "env_logger",
@@ -2564,8 +2564,8 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmorph"
-version = "0.13.1"
-source = "git+https://github.com/tmzt/libmorph?rev=71108bcdef3643c1cdde0300bac296fcf212c390#71108bcdef3643c1cdde0300bac296fcf212c390"
+version = "0.13.2"
+source = "git+https://github.com/tmzt/libmorph?rev=57ac4614676be48c53fc2cca60b966046864805d#57ac4614676be48c53fc2cca60b966046864805d"
 dependencies = [
  "block2 0.5.1",
  "libdevice",
