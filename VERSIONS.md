@@ -1739,3 +1739,19 @@ Plan 20261205_01 (the libflankr extraction), step 10. A patch under the
   drawing of libtextcode's plan 20261205_01 (its 2026-12-06 16:05 EST
   amendment).
   `Qr::terminal_black_on_white` is unchanged.
+
+## flankr-companion 0.8.18 — 2026-12-06 (the commit tagged `flankr-companion-v0.8.18`)
+
+The active tasks cards and project history plan, step 1. Additive, a
+patch under the 0.8.x hold:
+
+- Added: `PolicyPlanGroup::updated_at`, optional (`#[serde(default)]`):
+  RFC 3339, the plan's newest change. An older daemon sends none.
+- Added: `PolicyPlanGroup::updated_secs` and `status_base`, and the
+  free function `status_base`.
+- Added: `PLANS_PER_PROJECT`, `PLAN_FRESH_SECS`, `HISTORY_EXCLUDED`.
+- Added: plan selection, `PlanPlacement`, `place_plans` and
+  `shown_plans`; policy display, `PolicyShown` and `policy_shown`.
+- Added: card and project classes, `CardActivity`, `project_active`,
+  `CardPlace`, `card_place`, `has_allocated_session`, `ProjectOrder` and
+  `order_projects`.

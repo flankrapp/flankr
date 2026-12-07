@@ -1,7 +1,7 @@
 ---
 title: Active tasks cards, project history and non-overlapping input layout
 date: 2026-11-16
-status: Draft
+status: In implementation
 covers:
   - "The Active tasks overview as a vertically scrolling sequence of session-log-style cards, with dynamic heights and one non-overlapping hit map for every card, expandable section and owner-input control"
   - "Policy text shown only while a policy decision is actionable, except that the last stop decision remains visible as the terminal outcome"
@@ -227,3 +227,9 @@ certain amount of vertical height".
    placement (`place` in `plan_list.rs`) is replaced by this.
 3. Nothing else in the plan changes. Its status becomes
    `In implementation` in the commit that starts step 1.
+
+## Amendment — 2026-12-06 20:48 EST: implementation started
+
+Implementation has started with step 1, in flankr-companion 0.8.18. The
+status is `In implementation`, and this document is now immutable; it
+changes only on the owner's explicit instruction.

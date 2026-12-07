@@ -238,6 +238,26 @@ pub struct PolicyPlanGroup {
     /// Added in 0.8.15.
     #[serde(default)]
     pub open_questions: Option<u32>,
+    /// When the plan last changed, RFC 3339: its newest amendment's time,
+    /// else its date (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md,
+    /// 2.3 item 1). `None` from an older daemon, and read as oldest.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl PolicyPlanGroup {
+    /// [`Self::updated_at`] in seconds since 1970; `None` when absent or
+    /// unreadable, which the selection reads as oldest.
+    pub fn updated_secs(&self) -> Option<f64> {
+        self.updated_at
+            .as_deref()
+            .and_then(crate::cross::rfc3339_secs)
+    }
+
+    /// The base of its status: "Superseded" of "Superseded (by x.md)".
+    pub fn status_base(&self) -> &str {
+        status_base(self.status.as_deref().unwrap_or(""))
+    }
 }
 
 /// A plan's project in `overview`: its root and its folder's name. Added
@@ -458,6 +478,221 @@ impl PolicyOverview {
         }
         projects
     }
+}
+
+// The Active tasks cards' selection and placement rules
+// (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md,
+// 2.2 to 2.4): pure, so the app's cards and its tests read the same rules.
+
+/// The most plans kept for one project (2.3 item 2).
+pub const PLANS_PER_PROJECT: usize = 5;
+
+/// How long a kept plan stays shown with no change, no task and not In
+/// implementation (2.3 item 3): three days, in seconds.
+pub const PLAN_FRESH_SECS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
+
+/// The status bases whose plans are never kept (2.3 item 2).
+pub const HISTORY_EXCLUDED: [&str; 2] = ["Superseded", "Consolidated"];
+
+/// The base of `status`: what comes before a trailing " (by …)",
+/// trimmed, as the daemon's planning reader splits it.
+pub fn status_base(status: &str) -> &str {
+    match status.find(" (by ") {
+        Some(at) if status.ends_with(')') => status[..at].trim(),
+        _ => status.trim(),
+    }
+}
+
+/// Where the selection puts one plan of the overview (2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanPlacement {
+    /// Kept and shown as a card.
+    Shown,
+    /// Kept among its project's latest, but older than
+    /// [`PLAN_FRESH_SECS`], not In implementation and with no task.
+    Stale,
+    /// Past its project's [`PLANS_PER_PROJECT`] latest.
+    BeyondLimit,
+    /// Its status base is one of [`HISTORY_EXCLUDED`].
+    Excluded,
+}
+
+/// Where each of `plans` goes at `now` (seconds since 1970), in their
+/// order (2.3 items 2 and 3). Per project root (a plan with no project
+/// under the empty root): the excluded statuses out, the rest newest
+/// [`PolicyPlanGroup::updated_at`] first, a missing one oldest, ties by
+/// path descending, the first [`PLANS_PER_PROJECT`] kept; a kept plan is
+/// [`PlanPlacement::Stale`] when its update is more than
+/// [`PLAN_FRESH_SECS`] before `now` (or missing), its status base is not
+/// In implementation and its `task` flag is off.
+pub fn place_plans(plans: &[PolicyPlanGroup], now: f64) -> Vec<PlanPlacement> {
+    fn root(p: &PolicyPlanGroup) -> &str {
+        p.project.as_ref().map_or("", |p| p.root.as_str())
+    }
+    let mut out = vec![PlanPlacement::Excluded; plans.len()];
+    let mut roots: Vec<&str> = Vec::new();
+    for p in plans {
+        if !roots.contains(&root(p)) {
+            roots.push(root(p));
+        }
+    }
+    for r in roots {
+        let mut kept: Vec<usize> = (0..plans.len())
+            .filter(|&i| {
+                root(&plans[i]) == r && !HISTORY_EXCLUDED.contains(&plans[i].status_base())
+            })
+            .collect();
+        kept.sort_by(|&a, &b| {
+            let (pa, pb) = (&plans[a], &plans[b]);
+            let by_time = match (pa.updated_secs(), pb.updated_secs()) {
+                (Some(x), Some(y)) => y.total_cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+            by_time.then_with(|| pb.path.cmp(&pa.path))
+        });
+        for (n, &i) in kept.iter().enumerate() {
+            let p = &plans[i];
+            out[i] = if n >= PLANS_PER_PROJECT {
+                PlanPlacement::BeyondLimit
+            } else {
+                let fresh = p.updated_secs().is_some_and(|t| now - t <= PLAN_FRESH_SECS);
+                if fresh || p.task || p.status_base() == "In implementation" {
+                    PlanPlacement::Shown
+                } else {
+                    PlanPlacement::Stale
+                }
+            };
+        }
+    }
+    out
+}
+
+/// The plans of `plans` [`place_plans`] shows, in their order.
+pub fn shown_plans(plans: &[PolicyPlanGroup], now: f64) -> Vec<&PolicyPlanGroup> {
+    plans
+        .iter()
+        .zip(place_plans(plans, now))
+        .filter(|(_, at)| *at == PlanPlacement::Shown)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// How a plan card shows one policy decision (2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyShown {
+    /// It can still cause an action here: a waiting `continue`'s
+    /// Approve/Deny, the newest `ask`'s Continue.
+    Actionable,
+    /// The newest decision is a `stop`: a compact outcome, no control.
+    Outcome,
+    /// Resolved or stale: not shown.
+    Hidden,
+}
+
+/// How `d` shows (2.2 items 1 and 2). `newest` is whether it is its
+/// pane's newest decision; `confirm_open` whether its confirmation is
+/// still unresolved. A `continue` is actionable only while its
+/// confirmation waits; an `ask` while it is the newest; a `stop` shows as
+/// the outcome while it is the newest; anything else is hidden.
+pub fn policy_shown(d: &PolicyDecision, newest: bool, confirm_open: bool) -> PolicyShown {
+    match d.decision.as_str() {
+        "continue" if d.confirm_id.is_some() && confirm_open => PolicyShown::Actionable,
+        "ask" if newest => PolicyShown::Actionable,
+        "stop" if newest => PolicyShown::Outcome,
+        _ => PolicyShown::Hidden,
+    }
+}
+
+/// What the app knows of one card, for its project's class and the
+/// card's place (2.4). The app fills it from its confirmations, its
+/// agents' questions and their activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CardActivity {
+    /// The plan's `task` flag.
+    pub task: bool,
+    /// An owner question or confirmation waits on it.
+    pub owner_input: bool,
+    /// An allocated session of it is working or recently active.
+    pub session_active: bool,
+    /// A policy decision of it is [`PolicyShown::Actionable`].
+    pub policy_actionable: bool,
+    /// It has an allocated session ([`has_allocated_session`]).
+    pub allocated: bool,
+}
+
+impl CardActivity {
+    /// Whether the card is active (2.4 item 1).
+    pub fn active(&self) -> bool {
+        self.task || self.owner_input || self.session_active || self.policy_actionable
+    }
+}
+
+/// Whether a project is active: one of its shown cards is (2.4 item 1).
+pub fn project_active(cards: &[CardActivity]) -> bool {
+    cards.iter().any(CardActivity::active)
+}
+
+/// Where a card goes in its project (2.4 item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardPlace {
+    /// Active: always shown, never behind the disclosure.
+    Active,
+    /// Inactive, with an allocated session: behind the project's one
+    /// inactive-task disclosure.
+    Disclosed,
+    /// Inactive, with no allocated session: shown in compact form.
+    Compact,
+}
+
+/// `c`'s place (2.4 item 4).
+pub fn card_place(c: &CardActivity) -> CardPlace {
+    if c.active() {
+        CardPlace::Active
+    } else if c.allocated {
+        CardPlace::Disclosed
+    } else {
+        CardPlace::Compact
+    }
+}
+
+/// Whether `g` has an allocated session (2.3 item 5): a pane linked to
+/// its plan that the phone lists, or, for a card with no link (a session
+/// placed under the project), an agent whose directory lies under `root`.
+/// Shells are not sessions.
+pub fn has_allocated_session(g: &PlanGroup, root: &str) -> bool {
+    g.agents.iter().any(|(a, link)| {
+        a.agent != "shell" && (link.is_some() || (!root.is_empty() && in_project(a, root)))
+    })
+}
+
+/// The projects in drawing order and where the dotted divider goes
+/// (2.4 items 1, 2 and 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectOrder {
+    /// Indices into the projects given: the active ones in their order,
+    /// then the inactive ones in theirs, then **Not on a plan**.
+    pub order: Vec<usize>,
+    /// The position in `order` the divider is drawn before: the first
+    /// inactive project, when an active one precedes it.
+    pub divider: Option<usize>,
+}
+
+/// [`ProjectOrder`] of `projects` (in their current activity order),
+/// `active[i]` saying whether project `i` is active. **Not on a plan**
+/// (no project) goes last and counts as neither class.
+pub fn order_projects(projects: &[ProjectGroup], active: &[bool]) -> ProjectOrder {
+    let is_active = |i: usize| active.get(i).copied().unwrap_or(false);
+    let named: Vec<usize> = (0..projects.len())
+        .filter(|&i| projects[i].project.is_some())
+        .collect();
+    let mut order: Vec<usize> = named.iter().copied().filter(|&i| is_active(i)).collect();
+    let first_inactive = order.len();
+    order.extend(named.iter().copied().filter(|&i| !is_active(i)));
+    let divider = (first_inactive > 0 && order.len() > first_inactive).then_some(first_inactive);
+    order.extend((0..projects.len()).filter(|&i| projects[i].project.is_none()));
+    ProjectOrder { order, divider }
 }
 
 /// A `plugin.notify` of the plan policy plugin, read.
@@ -858,6 +1093,415 @@ mod tests {
         let kept = o.by_project(&agents, &["/r/alpha".into(), "/r/beta".into()]);
         let keys: Vec<&str> = kept.iter().map(ProjectGroup::key).collect();
         assert_eq!(keys, ["/r/alpha", "/r/beta", "/r/gamma", ""]);
+    }
+
+    // The Active tasks cards plan's selection fixtures (plan 20261116_02,
+    // 2.2 to 2.4).
+
+    /// Noon UTC, 2026-12-06: the fixtures' `now`.
+    const NOW: &str = "2026-12-06T12:00:00Z";
+
+    fn now() -> f64 {
+        crate::cross::rfc3339_secs(NOW).unwrap()
+    }
+
+    /// A plan of `root`, at `updated` (RFC 3339, or none), in `status`.
+    fn history(path: &str, root: &str, status: &str, updated: Option<&str>) -> PolicyPlanGroup {
+        PolicyPlanGroup {
+            path: path.into(),
+            status: Some(status.into()),
+            project: (!root.is_empty()).then(|| PolicyProject {
+                root: root.into(),
+                name: root.rsplit('/').next().unwrap().into(),
+            }),
+            updated_at: updated.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// `n` days (and `s` seconds) before [`NOW`], RFC 3339.
+    fn ago(days: i64, s: i64) -> String {
+        let t = now() as i64 - days * 86_400 - s;
+        let (d, rest) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+        // Days since 1970 to a date (civil from days).
+        let z = d + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+            rest / 3600,
+            rest / 60 % 60,
+            rest % 60
+        )
+    }
+
+    fn placements(plans: &[PolicyPlanGroup]) -> Vec<(&str, PlanPlacement)> {
+        plans
+            .iter()
+            .map(|p| p.path.as_str())
+            .zip(place_plans(plans, now()))
+            .collect()
+    }
+
+    #[test]
+    fn the_fixture_clock() {
+        assert_eq!(ago(0, 0), NOW);
+        assert_eq!(ago(3, 0), "2026-12-03T12:00:00Z");
+        assert_eq!(ago(3, 1), "2026-12-03T11:59:59Z");
+        assert_eq!(ago(37, 0), "2026-10-30T12:00:00Z");
+    }
+
+    /// 2.3 item 1: `updated_at` is additive; an older daemon's row reads
+    /// with none.
+    #[test]
+    fn updated_at_is_optional_on_the_wire() {
+        let old: PolicyPlanGroup =
+            serde_json::from_value(json!({"path": "docs/design/a.md", "status": "Draft"})).unwrap();
+        assert_eq!(old.updated_at, None);
+        assert_eq!(old.updated_secs(), None);
+        let new: PolicyPlanGroup = serde_json::from_value(json!({
+            "path": "docs/design/a.md", "status": "Draft",
+            "updated_at": "2026-12-06T20:43:00-05:00"
+        }))
+        .unwrap();
+        assert_eq!(
+            new.updated_secs(),
+            crate::cross::rfc3339_secs("2026-12-07T01:43:00Z")
+        );
+        let back: PolicyPlanGroup =
+            serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
+        assert_eq!(back, new);
+        let bad = PolicyPlanGroup {
+            updated_at: Some("last Tuesday".into()),
+            ..Default::default()
+        };
+        assert_eq!(bad.updated_secs(), None, "unreadable reads as missing");
+    }
+
+    #[test]
+    fn status_bases() {
+        assert_eq!(status_base("Superseded (by x_PLAN.md)"), "Superseded");
+        assert_eq!(
+            status_base("Consolidated (by [y](docs/design/y.md))"),
+            "Consolidated"
+        );
+        assert_eq!(status_base(" In implementation "), "In implementation");
+        assert_eq!(status_base("Draft (by hand"), "Draft (by hand");
+        assert_eq!(PolicyPlanGroup::default().status_base(), "");
+    }
+
+    /// 2.3 item 2: at most five per project, each project counted on its
+    /// own; a plan with no project counts under the empty root.
+    #[test]
+    fn five_plans_per_project_each() {
+        let t = ago(0, 60);
+        let mut plans: Vec<PolicyPlanGroup> = (1..=7)
+            .map(|n| history(&format!("a{n}"), "/r/alpha", "Draft", Some(&t)))
+            .collect();
+        plans.push(history("b1", "/r/beta", "Draft", Some(&t)));
+        plans.push(history("b2", "/r/beta", "Draft", Some(&t)));
+        plans.extend((1..=6).map(|n| history(&format!("n{n}"), "", "Draft", Some(&t))));
+        let at = placements(&plans);
+        let shown = |prefix: char| {
+            at.iter()
+                .filter(|(p, a)| p.starts_with(prefix) && *a == PlanPlacement::Shown)
+                .count()
+        };
+        assert_eq!(shown('a'), 5);
+        assert_eq!(shown('b'), 2);
+        assert_eq!(shown('n'), 5);
+        // Equal times: the paths descending are kept.
+        assert_eq!(at[0], ("a1", PlanPlacement::BeyondLimit));
+        assert_eq!(at[1], ("a2", PlanPlacement::BeyondLimit));
+        assert_eq!(at[6], ("a7", PlanPlacement::Shown));
+        assert_eq!(at[9], ("n1", PlanPlacement::BeyondLimit));
+    }
+
+    /// 2.3 item 2: Superseded and Consolidated plans are out before the
+    /// five are counted; other closed statuses count.
+    #[test]
+    fn superseded_and_consolidated_are_excluded_first() {
+        let new = ago(0, 10);
+        let older = ago(1, 0);
+        let mut plans = vec![
+            history("s1", "/r/a", "Superseded (by d5.md)", Some(&new)),
+            history("s2", "/r/a", "Superseded", Some(&new)),
+            history("c1", "/r/a", "Consolidated (by d5.md)", Some(&new)),
+        ];
+        plans.extend((1..=4).map(|n| history(&format!("d{n}"), "/r/a", "Draft", Some(&older))));
+        plans.push(history("i1", "/r/a", "Implemented", Some(&older)));
+        plans.push(history(
+            "r1",
+            "/r/a",
+            "Retired (by d5.md)",
+            Some(&ago(2, 0)),
+        ));
+        let at = placements(&plans);
+        assert_eq!(
+            &at[..3],
+            [
+                ("s1", PlanPlacement::Excluded),
+                ("s2", PlanPlacement::Excluded),
+                ("c1", PlanPlacement::Excluded),
+            ]
+        );
+        assert!(at[3..8].iter().all(|(_, a)| *a == PlanPlacement::Shown));
+        assert_eq!(at[8], ("r1", PlanPlacement::BeyondLimit), "oldest of six");
+    }
+
+    /// 2.3 item 3: a kept plan is hidden only once older than three days;
+    /// at exactly three days it shows.
+    #[test]
+    fn the_three_day_boundary() {
+        let plans = vec![
+            history("fresh", "/r/a", "Draft", Some(&ago(0, 0))),
+            history("edge", "/r/a", "Draft", Some(&ago(3, 0))),
+            history("past", "/r/a", "Draft", Some(&ago(3, 1))),
+            history("old", "/r/a", "Implemented", Some(&ago(30, 0))),
+        ];
+        assert_eq!(
+            placements(&plans),
+            [
+                ("fresh", PlanPlacement::Shown),
+                ("edge", PlanPlacement::Shown),
+                ("past", PlanPlacement::Stale),
+                ("old", PlanPlacement::Stale),
+            ]
+        );
+    }
+
+    /// 2.3 item 3: In implementation keeps an old plan, with or without a
+    /// session; so does the task flag, but not a historical agent.
+    #[test]
+    fn in_implementation_and_active_task_exceptions() {
+        let old = ago(10, 0);
+        let mut task = history("task", "/r/a", "Draft", Some(&old));
+        task.task = true;
+        let mut linked = history("linked", "/r/a", "Draft", Some(&old));
+        linked.agents = vec![PolicyAgentLink {
+            pane_id: "p1".into(),
+            linked_by: "reply_path".into(),
+            ..Default::default()
+        }];
+        let plans = vec![
+            history("impl", "/r/a", "In implementation", Some(&old)),
+            history("impl_none", "/r/a", "In implementation", None),
+            task,
+            linked,
+            history("draft", "/r/a", "Draft", Some(&old)),
+        ];
+        assert_eq!(
+            placements(&plans),
+            [
+                ("impl", PlanPlacement::Shown),
+                ("impl_none", PlanPlacement::Shown),
+                ("task", PlanPlacement::Shown),
+                ("linked", PlanPlacement::Stale),
+                ("draft", PlanPlacement::Stale),
+            ]
+        );
+    }
+
+    /// 2.3 item 2: equal times are ordered by path descending whatever
+    /// the daemon's order, so the five kept are stable.
+    #[test]
+    fn ties_are_stable_by_path() {
+        let t = ago(1, 0);
+        let paths = ["p3", "p6", "p1", "p5", "p2", "p4"];
+        let plans: Vec<PolicyPlanGroup> = paths
+            .iter()
+            .map(|p| history(p, "/r/a", "Draft", Some(&t)))
+            .collect();
+        let mut reversed = plans.clone();
+        reversed.reverse();
+        let beyond = |plans: &[PolicyPlanGroup]| -> Vec<String> {
+            plans
+                .iter()
+                .zip(place_plans(plans, now()))
+                .filter(|(_, a)| *a == PlanPlacement::BeyondLimit)
+                .map(|(p, _)| p.path.clone())
+                .collect()
+        };
+        assert_eq!(beyond(&plans), ["p1"]);
+        assert_eq!(beyond(&reversed), ["p1"]);
+        // A newer time outranks any path.
+        let mut newer = plans.clone();
+        newer[2].updated_at = Some(ago(0, 0));
+        assert_eq!(beyond(&newer), ["p2"]);
+    }
+
+    /// 2.3 item 1: an older daemon sends no `updated_at`; such a plan is
+    /// the oldest, so it is the first past the limit and stale unless In
+    /// implementation or a task.
+    #[test]
+    fn missing_updated_at_is_oldest() {
+        let mut plans: Vec<PolicyPlanGroup> = (1..=5)
+            .map(|n| history(&format!("t{n}"), "/r/a", "Draft", Some(&ago(20, n))))
+            .collect();
+        plans.push(history("z_missing", "/r/a", "Draft", None));
+        let at = placements(&plans);
+        assert_eq!(at[5], ("z_missing", PlanPlacement::BeyondLimit));
+        // All from an older daemon: ties by path; only the exceptions show.
+        let mut old: Vec<PolicyPlanGroup> = ["a", "b", "c"]
+            .iter()
+            .map(|p| history(p, "/r/a", "Draft", None))
+            .collect();
+        old[1].status = Some("In implementation".into());
+        old[2].task = true;
+        assert_eq!(
+            placements(&old),
+            [
+                ("a", PlanPlacement::Stale),
+                ("b", PlanPlacement::Shown),
+                ("c", PlanPlacement::Shown),
+            ]
+        );
+        assert_eq!(
+            shown_plans(&old, now())
+                .iter()
+                .map(|p| p.path.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "c"],
+            "in the daemon's order"
+        );
+    }
+
+    /// 2.2: a decision's line shows while actionable, and a stop as the
+    /// outcome while it is the newest.
+    #[test]
+    fn policy_display() {
+        let d = |word: &str, confirm: Option<u64>| PolicyDecision {
+            decision: word.into(),
+            confirm_id: confirm,
+            ..Default::default()
+        };
+        use PolicyShown::*;
+        assert_eq!(
+            policy_shown(&d("continue", Some(7)), true, true),
+            Actionable
+        );
+        assert_eq!(
+            policy_shown(&d("continue", Some(7)), false, true),
+            Actionable
+        );
+        assert_eq!(policy_shown(&d("continue", Some(7)), true, false), Hidden);
+        assert_eq!(policy_shown(&d("continue", None), true, true), Hidden);
+        assert_eq!(policy_shown(&d("ask", None), true, false), Actionable);
+        assert_eq!(policy_shown(&d("ask", None), false, false), Hidden);
+        assert_eq!(policy_shown(&d("stop", None), true, false), Outcome);
+        assert_eq!(policy_shown(&d("stop", None), false, false), Hidden);
+        assert_eq!(policy_shown(&d("pause", None), true, true), Hidden);
+    }
+
+    /// 2.4 items 1 and 4: what makes a card and its project active, and
+    /// which inactive cards go behind the disclosure.
+    #[test]
+    fn card_and_project_classes() {
+        let quiet = CardActivity::default();
+        let with = |f: fn(&mut CardActivity)| {
+            let mut c = quiet;
+            f(&mut c);
+            c
+        };
+        let task = with(|c| c.task = true);
+        let input = with(|c| c.owner_input = true);
+        let session = with(|c| c.session_active = true);
+        let policy = with(|c| c.policy_actionable = true);
+        let allocated = with(|c| c.allocated = true);
+        for c in [task, input, session, policy] {
+            assert!(c.active(), "{c:?}");
+            assert!(project_active(&[quiet, c]));
+            assert_eq!(card_place(&c), CardPlace::Active);
+        }
+        let busy = CardActivity {
+            allocated: true,
+            ..session
+        };
+        assert_eq!(card_place(&busy), CardPlace::Active, "never disclosed");
+        assert!(!allocated.active());
+        assert!(!project_active(&[quiet, allocated]));
+        assert!(!project_active(&[]));
+        assert_eq!(card_place(&allocated), CardPlace::Disclosed);
+        assert_eq!(card_place(&quiet), CardPlace::Compact);
+    }
+
+    /// 2.3 item 5: linked panes are allocated sessions; an unlinked one
+    /// is when its directory lies under the project root; shells never.
+    #[test]
+    fn allocated_sessions() {
+        let at = |pane: &str, kind: &str, cwd: &str| {
+            let mut a = agent(pane, kind);
+            a.cwd = Some(cwd.into());
+            a
+        };
+        let link = Some(PolicyAgentLink {
+            pane_id: "p1".into(),
+            ..Default::default()
+        });
+        let linked = PlanGroup {
+            plan: Some(PolicyPlanGroup::default()),
+            agents: vec![(at("p1", "claude", "/elsewhere"), link)],
+        };
+        assert!(has_allocated_session(&linked, "/r/a"));
+        let none = PlanGroup {
+            plan: Some(PolicyPlanGroup::default()),
+            agents: Vec::new(),
+        };
+        assert!(!has_allocated_session(&none, "/r/a"));
+        let here = PlanGroup {
+            plan: None,
+            agents: vec![(at("p2", "codex", "/r/a/.claude/worktrees/w1"), None)],
+        };
+        assert!(has_allocated_session(&here, "/r/a"));
+        assert!(!has_allocated_session(&here, "/r/b"));
+        assert!(!has_allocated_session(&here, ""));
+        let shell = PlanGroup {
+            plan: None,
+            agents: vec![(at("p3", "shell", "/r/a"), None)],
+        };
+        assert!(!has_allocated_session(&shell, "/r/a"));
+    }
+
+    /// 2.4 items 1, 2 and 5: active projects first in their order, one
+    /// divider before the inactive ones when both exist, Not on a plan
+    /// last.
+    #[test]
+    fn project_order_and_divider() {
+        let project = |root: &str| ProjectGroup {
+            project: Some(PolicyProject {
+                root: root.into(),
+                name: root.into(),
+            }),
+            plans: Vec::new(),
+        };
+        let rest = ProjectGroup {
+            project: None,
+            plans: Vec::new(),
+        };
+        let projects = vec![project("a"), project("b"), rest, project("c"), project("d")];
+        let o = order_projects(&projects, &[false, true, true, true, false]);
+        assert_eq!(o.order, [1, 3, 0, 4, 2]);
+        assert_eq!(o.divider, Some(2));
+        let all_quiet = order_projects(&projects, &[false; 5]);
+        assert_eq!(all_quiet.order, [0, 1, 3, 4, 2]);
+        assert_eq!(all_quiet.divider, None, "no active project, no divider");
+        let all_busy = order_projects(&projects, &[true; 5]);
+        assert_eq!(all_busy.order, [0, 1, 3, 4, 2]);
+        assert_eq!(all_busy.divider, None, "no inactive project, no divider");
+        let only_rest = order_projects(&projects[2..3], &[true]);
+        assert_eq!(
+            only_rest,
+            ProjectOrder {
+                order: vec![0],
+                divider: None
+            }
+        );
     }
 
     /// The characters the daemon's arbitrary-command filter takes as
