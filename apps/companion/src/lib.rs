@@ -399,6 +399,14 @@ pub struct App {
     /// message to send once the answer says the task is new (plan
     /// 20261112_03, the 2026-11-13 00:09 EST amendment, item 2).
     pending_builds: std::collections::HashMap<u64, (String, String, String)>,
+    /// The planning plugin's change prompt calls, by call id (plan
+    /// 20261206_03, 3.4): `prompts.list` for a plan's path, or the
+    /// render of the change being asked for.
+    spec_calls: std::collections::HashMap<u64, SpecCall>,
+    /// The message card is taking a change prompt's note, headed with this
+    /// chip (3.4 item 3): its Submit gives the text back, and nothing is
+    /// sent.
+    spec_note: Option<String>,
     /// When the last frame was updated, for a fling's step.
     last_update: Instant,
     /// Links tapped in the agent view, opened once the touch is handled.
@@ -1207,6 +1215,7 @@ impl App {
                     self.overview.tasks.refreshed();
                 }
                 self.build_answered(&r);
+                self.spec_answered(&r);
                 self.plugin_calls(|p| p.result(r));
                 self.tasks_shown();
             }
@@ -1290,6 +1299,11 @@ impl App {
                 }
                 if !d.active || d.general_agent {
                     self.choice_other = None;
+                    // A change prompt's note closed unsent: the change ends
+                    // (plan 20261206_03, 3.4 item 3).
+                    if self.spec_note.take().is_some() {
+                        self.overview.tasks.change_cancel();
+                    }
                 }
                 self.dictation = d.active.then_some(d);
                 self.overview.invalidate();
@@ -1617,6 +1631,24 @@ impl App {
                 let ns = plugins::planning::NS;
                 self.plugin_calls(|p| p.menu_chosen(ns, "plans", &id));
             }
+            // A spec card's change prompts (plan 20261206_03, 3.4).
+            ListHit::Change(path) => {
+                let step = self.overview.tasks.change_tapped(path);
+                self.spec_step(step);
+            }
+            // The tap is the approval, as Build's message is (3.4 item
+            // 6): the rendered text, unchanged, as an owner message.
+            ListHit::SpecPromptSend => {
+                let time = prompt::history::local_time(std::time::SystemTime::now());
+                if let Some(input) = self.overview.tasks.change_send(&time) {
+                    log::info!("active tasks: a change prompt sent");
+                    self.send(input);
+                }
+            }
+            ListHit::SpecPromptCancel => {
+                log::info!("active tasks: a change prompt cancelled");
+                self.overview.tasks.change_cancel();
+            }
             ListHit::Answer { pane_id, yes } => {
                 self.overview.tasks.pressed(&hit);
                 // The open view's agent: its card is answered.
@@ -1655,6 +1687,9 @@ impl App {
             // A pull to refresh (the 2026-11-13 01:07 EST amendment).
             ListHit::Refresh => {
                 self.send(Input::ListAgents);
+                // Each spec card's prompts again (3.4 item 1).
+                self.overview.tasks.reask_prompts();
+                self.ask_spec_prompts();
                 if self.plugins.active(plugins::policy::NS) {
                     self.ask_tasks();
                 } else {
@@ -1693,6 +1728,7 @@ impl App {
         tasks.set_overview(data, grouping);
         self.overview.invalidate();
         self.building_shown();
+        self.ask_spec_prompts();
     }
 
     /// Build on a plan (plan 20261112_03, the 22:21 and 23:23 EST
@@ -1776,6 +1812,88 @@ impl App {
             (None, None) => {}
         }
         self.building_shown();
+    }
+
+    /// A call of the planning plugin's for a change prompt (plan
+    /// 20261206_03, 3.4), from the app itself, its id kept with `call`.
+    fn spec_call(&mut self, method: &str, params: serde_json::Value, call: SpecCall) {
+        let ns = plugins::planning::NS;
+        if !self.plugins.active(ns) {
+            return;
+        }
+        let calls = self.plugins.call_on(ns, method, params);
+        for (ns, out) in calls {
+            if let Some(id) = out.id {
+                self.spec_calls.insert(id, call.clone());
+            }
+            self.send(Input::PluginCall {
+                ns,
+                id: out.id,
+                method: out.method,
+                params: out.params,
+                session: self.agent_pane.clone(),
+            });
+        }
+    }
+
+    /// `prompts.list` for each spec card laid out and not yet asked
+    /// (3.4 item 1), while the planning plugin is on.
+    fn ask_spec_prompts(&mut self) {
+        if !self.plugins.active(plugins::planning::NS) {
+            return;
+        }
+        for path in self.overview.tasks.take_prompt_asks() {
+            let params = serde_json::json!({ "path": path });
+            self.spec_call("prompts.list", params, SpecCall::List(path));
+        }
+    }
+
+    /// The planning plugin's answer to a change prompt call.
+    fn spec_answered(&mut self, r: &libflankr_proto::companion::PluginResult) {
+        if r.ns != plugins::planning::NS {
+            return;
+        }
+        let Some(call) = self.spec_calls.remove(&r.id) else {
+            return;
+        };
+        let result = match (&r.result, &r.error) {
+            (_, Some(e)) => Err(e.message.as_str()),
+            (Some(v), None) => Ok(v),
+            (None, None) => Ok(&serde_json::Value::Null),
+        };
+        let tasks = &mut self.overview.tasks;
+        match call {
+            SpecCall::List(path) => tasks.prompts_listed(&path, result),
+            SpecCall::Render => tasks.rendered(result),
+        }
+        self.overview.invalidate();
+    }
+
+    /// What the change prompt asks next (3.4 items 2, 3 and 5): a menu at
+    /// its **Change…**, the note in the message card, or the render.
+    fn spec_step(&mut self, step: overview::plan_list::ChangeStep) {
+        use overview::plan_list::ChangeStep;
+        match step {
+            ChangeStep::Menu(items) => {
+                let Some(anchor) = self.overview.tasks.change_anchor() else {
+                    return;
+                };
+                self.popup = None;
+                self.agent_menu = false;
+                self.menu.open(anchor, items);
+            }
+            ChangeStep::Note(chip) => {
+                log::info!("active tasks: a change prompt's note");
+                self.spec_note = Some(chip);
+                self.send(Input::StartTextPrompt);
+                self.focus_prompt(PromptKind::Message);
+            }
+            ChangeStep::Render(params) => {
+                self.spec_call("prompts.render", params, SpecCall::Render)
+            }
+            ChangeStep::Nothing => {}
+        }
+        self.overview.invalidate();
     }
 
     /// The plans whose Build stands: a task in the policy's overview, or
@@ -2621,6 +2739,10 @@ impl App {
                 self.plugin_calls(|p| p.menu_chosen(&ns, &item, &id));
             }
             Choice::Unpin(i) => self.plugins.unpin(i),
+            Choice::Spec(id) => {
+                let step = self.overview.tasks.change_chosen(&id);
+                self.spec_step(step);
+            }
             Choice::Session(child) => {
                 self.agent_menu = false;
                 self.show_session(child);
@@ -2785,7 +2907,7 @@ impl App {
                 input
             },
             target,
-            label: self.choice_other.clone(),
+            label: self.choice_other.clone().or_else(|| self.spec_note.clone()),
             sent: session.map(|s| s.sent.clone()).unwrap_or_default(),
             expanded: session.is_some_and(|s| s.expanded),
         }
@@ -3554,6 +3676,21 @@ impl App {
     /// 20261029_01, decision 8).
     fn submit_prompt(&mut self) {
         self.keyboard.close();
+        // A change prompt's note: its text goes back to the change, and
+        // nothing is sent (plan 20261206_03, 3.4 item 3).
+        if self.spec_note.take().is_some() {
+            let text = self
+                .dictation
+                .as_ref()
+                .filter(|d| !d.general_agent)
+                .map(|d| d.text.clone())
+                .unwrap_or_default();
+            log::info!("active tasks: a change prompt's note, {} bytes", text.len());
+            self.send(Input::Clear);
+            let step = self.overview.tasks.note_given(&text);
+            self.spec_step(step);
+            return;
+        }
         let other = self
             .choice_other
             .is_some()
@@ -5432,6 +5569,8 @@ impl MorphApp for App {
             cache: 0,
             started: Instant::now(),
             pending_builds: Default::default(),
+            spec_calls: Default::default(),
+            spec_note: None,
             last_update: Instant::now(),
             links: Vec::new(),
             build_info: settings::build_info::build_info(ctx),
@@ -6262,6 +6401,14 @@ fn android_main(app: libmorph::AndroidApp) {
 /// 20261028_02, section 5): the camera events and calls in order, and the
 /// pairing window's texts and scanner state as last laid out. Per thread:
 /// a scripted run drives the app on the test's own thread.
+/// A change prompt call of the planning plugin's (plan 20261206_03,
+/// 3.4): `prompts.list` for a plan's path, or `prompts.render`.
+#[derive(Clone, Debug)]
+enum SpecCall {
+    List(String),
+    Render,
+}
+
 #[cfg(test)]
 pub(crate) mod probe {
     use std::cell::RefCell;

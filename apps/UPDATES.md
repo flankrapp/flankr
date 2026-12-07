@@ -587,3 +587,15 @@ These changes came before the app had version numbers.
   subagent waiting on a question shows "asks: …".
 - Such a plan also folds its unanswered open questions under "Open
   questions · N". Tapping one opens the plan's page.
+
+## 0.8.11 — 2026-12-07
+
+**Added**
+- A plan being worked on offers **Change…** on its card when change
+  prompts are set in flankr's config. It lists them, and a prompt about
+  one open question asks which. A prompt that needs a note opens the
+  message card first.
+- Before anything is sent, the card shows who it goes to and the full
+  message, with Send and Cancel. Send messages the plan's agent and
+  notes when it was sent; Cancel sends nothing. The message asks the
+  agent to propose a change, not to edit the plan.

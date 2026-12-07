@@ -96,6 +96,10 @@ pub enum Choice {
     /// The agent menu's **All agents…**: the full list in its modal (the
     /// subagents plan's 2026-10-29 03:11 EDT amendment, item 2).
     AllAgents,
+    /// A spec card's change menus: the item's id after
+    /// [`crate::overview::plan_list::SPEC_MENU`] (plan 20261206_03, 3.4
+    /// item 2).
+    Spec(String),
 }
 
 impl Choice {
@@ -120,6 +124,9 @@ impl Choice {
             SHOW_CHANGES => Some(Choice::ShowChanges),
             crate::agent::subagent_menu::ALL => Some(Choice::AllAgents),
             _ => {
+                if let Some(rest) = id.strip_prefix(crate::overview::plan_list::SPEC_MENU) {
+                    return (!rest.is_empty()).then(|| Choice::Spec(rest.to_string()));
+                }
                 if let Some(session) = crate::agent::subagent_menu::parse(id) {
                     return Some(Choice::Session(session));
                 }

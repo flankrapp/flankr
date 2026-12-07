@@ -48,10 +48,11 @@ use std::time::Duration;
 use flankr_companion::policy::{
     CardActivity, CardPlace, PlanGroup, PlanPlacement, PlanQuestion, PolicyAgentLink,
     PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
-    SUBAGENT_RECENT_SECS, SubagentRow, card_place, has_allocated_session, in_project,
-    order_projects, policy_shown, project_active, shown_plans, spec_in_progress, subagent_rows,
+    SUBAGENT_RECENT_SECS, SpecPrompt, SubagentRow, card_place, has_allocated_session, in_project,
+    order_projects, policy_shown, project_active, shown_plans, spec_in_progress,
+    spec_prompt_recipient, subagent_rows,
 };
-use libcontrols::{DrawContext, Rect};
+use libcontrols::{DrawContext, PopupItem, Rect};
 use libflankr_proto::common::{AgentInfo, ChildInfo, Turn};
 use libmorph::TouchPhase;
 use libmsdf::drawlist::DrawList;
@@ -112,6 +113,58 @@ const SUBAGENTS_FINISHED: &str = "section:subagents:";
 const OPEN_QUESTIONS: &str = "section:questions:";
 /// A spec card's section heading's and question row's heights, in points.
 const SECTION_HEAD_H: f32 = 20.0;
+/// The start of a change prompt's menu items' ids (plan 20261206_03, 3.4
+/// item 2): `spec:p:<prompt id>` for a prompt, `spec:q:<n>` for an open
+/// question.
+pub const SPEC_MENU: &str = "spec:";
+/// The label a change prompt's message is sent with (3.4 item 6).
+pub const SPEC_PROMPT_LABEL: &str = "spec_prompt";
+/// The longest open question shown in the question menu, in characters.
+const QUESTION_MENU_MAX: usize = 60;
+
+/// A change to a spec being asked for (plan 20261206_03, 3.4): its plan,
+/// the prompt and question chosen, and its confirmation section once it
+/// is rendered.
+#[derive(Clone, Debug, PartialEq)]
+struct Change {
+    path: String,
+    prompt: Option<SpecPrompt>,
+    question: Option<u32>,
+    section: Option<ChangeSection>,
+}
+
+/// A change's confirmation section (3.4 items 4 and 5): what it shows,
+/// and the agent it goes to, as its pane, shown name and whether it is
+/// working.
+#[derive(Clone, Debug, PartialEq)]
+struct ChangeSection {
+    shown: ChangeShown,
+    recipient: Option<(String, String, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ChangeShown {
+    /// `prompts.render` asked, not answered.
+    Rendering,
+    /// Its text, as `prompts.render` gave it.
+    Text(String),
+    /// Its error, shown in place of the text.
+    Error(String),
+}
+
+/// What the app does next for a change prompt (plan 20261206_03, 3.4
+/// items 2, 3 and 5).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChangeStep {
+    /// Open this menu at the **Change…** button ([`PlanList::change_anchor`]).
+    Menu(Vec<PopupItem>),
+    /// Take the owner's note in the message card, headed with this chip.
+    Note(String),
+    /// Call the planning plugin's `prompts.render` with these params.
+    Render(serde_json::Value),
+    /// Nothing.
+    Nothing,
+}
 
 /// What a tap in the list asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,19 +175,38 @@ pub enum ListHit {
     /// (`section:<path>`).
     Fold(String),
     /// The task's glyph: autocontinue on (`true`) or off.
-    Autocontinue { path: String, on: bool },
+    Autocontinue {
+        path: String,
+        on: bool,
+    },
     /// Open the agent view on this pane.
     Agent(String),
     /// Open the agent view on `pane_id` with its subagent `child_id`
     /// selected (plan 20261206_03, 3.3 item 5).
-    Subagent { pane_id: String, child_id: String },
+    Subagent {
+        pane_id: String,
+        child_id: String,
+    },
     /// Open the planning plugin's plan page on this plan, by its path
     /// (plan 20261206_03, 3.2 A).
     PlanPage(String),
+    /// A spec card's **Change…**, by its plan's path (plan 20261206_03,
+    /// 3.4 item 1): the menu of its change prompts.
+    Change(String),
+    /// The change's confirmation section's **Send** and **Cancel** (3.4
+    /// items 5 and 6).
+    SpecPromptSend,
+    SpecPromptCancel,
     /// A question's Yes or No.
-    Answer { pane_id: String, yes: bool },
+    Answer {
+        pane_id: String,
+        yes: bool,
+    },
     /// A confirmation's Approve or Deny.
-    Confirm { confirm_id: u64, approve: bool },
+    Confirm {
+        confirm_id: u64,
+        approve: bool,
+    },
     /// An `ask` decision's Continue: `continue` sent to the pane.
     Continue(String),
     /// *Turn on Plan policy*: Settings.
@@ -395,6 +467,17 @@ pub struct PlanList {
     /// inactive tasks are open, by root (2.4 item 4), for this app session.
     expanded: HashSet<String>,
     disclosed: HashSet<String>,
+    /// The change prompts `prompts.list` gave, by plan path, and the
+    /// paths asked (plan 20261206_03, 3.4 item 1); the spec cards' paths
+    /// as last laid out.
+    prompts: HashMap<String, Vec<SpecPrompt>>,
+    prompts_asked: HashSet<String>,
+    spec_paths: Vec<String>,
+    /// The change being asked for (3.4 items 2 to 6), one at a time, and
+    /// each plan's last **Sent** line, its label and time, for the app's
+    /// run (item 7).
+    change: Option<Change>,
+    change_sent: HashMap<String, (String, String)>,
     /// The owner's project folds, by root (empty for *Not on a plan*), for
     /// this app run (plan 20261116_02, the 23:21 EST amendment, item 2):
     /// folded or not, and whether the project was active when tapped.
@@ -455,6 +538,11 @@ impl PlanList {
             generation: 0,
             expanded: HashSet::new(),
             disclosed: HashSet::new(),
+            prompts: HashMap::new(),
+            prompts_asked: HashSet::new(),
+            spec_paths: Vec::new(),
+            change: None,
+            change_sent: HashMap::new(),
             project_folds: HashMap::new(),
             project_state: HashMap::new(),
             height: 0.0,
@@ -831,6 +919,7 @@ impl PlanList {
         let mut active: Vec<bool> = Vec::new();
         // Each project's newest activity (the 23:21 EST amendment, item 3).
         let mut newest: Vec<Option<f64>> = Vec::new();
+        let mut spec_paths: Vec<String> = Vec::new();
         for project in &projects {
             let root = project.key();
             let mut heading = project.project.is_some();
@@ -854,6 +943,9 @@ impl PlanList {
                     // Every plan here is one `place_plans` shows (plan
                     // 20261206_03, 2 item 1).
                     let spec = spec_in_progress(p, PlanPlacement::Shown, wall);
+                    if spec {
+                        spec_paths.push(p.path.clone());
+                    }
                     let key = format!("plan:{}:{spec}:{compact}", p.path);
                     let card = self.card(&key, || {
                         self.plan_card(g, activity.active(), compact, spec, wall, w)
@@ -987,6 +1079,7 @@ impl PlanList {
             }
         }
         self.project_state = state;
+        self.spec_paths = spec_paths;
         // The new cards go in; of the rest, those still considered stay.
         let considered: HashSet<String> = cards.iter().map(|(k, _)| k.clone()).collect();
         for (key, card) in cards {
@@ -1116,6 +1209,12 @@ impl PlanList {
             // Its open questions, after the events (plan 20261206_03, 2
             // item 2 and 3.2 A).
             for item in self.questions_section(p, inner, y) {
+                y = item.rect.y + item.rect.h;
+                blocks.push(item);
+            }
+            // Its Change…, its Sent line and its confirmation section,
+            // last (2 item 2 and 3.4).
+            for item in self.change_section(&p.path, inner, y) {
                 y = item.rect.y + item.rect.h;
                 blocks.push(item);
             }
@@ -1554,6 +1653,420 @@ impl PlanList {
             texts,
             glyphs,
             ..Default::default()
+        }
+    }
+
+    /// A spec card's change blocks at `y` (plan 20261206_03, 3.4): the
+    /// action row's **Change…** while `prompts.list` gave it prompts; the
+    /// **Sent** line of the last change sent; and the open change's
+    /// confirmation section: **Send to <agent>** (or that there is none),
+    /// the full rendered text wrapped (or its error), the dim lines, and
+    /// **Send** (with a text and an agent) and **Cancel**.
+    fn change_section(&self, path: &str, inner: Inner, y: f32) -> Vec<Item> {
+        let s = self.s;
+        let (bw, bh, gap) = (BUTTON_W * s, BUTTON_H * s, BUTTON_GAP * s);
+        let mut items = Vec::new();
+        let mut at = y;
+        if self.prompts.get(path).is_some_and(|p| !p.is_empty()) {
+            let r = Rect::new(inner.x, at + gap, bw, bh);
+            let item = Item {
+                rect: Rect::new(inner.panel_x, at, inner.panel_w, bh + 2.0 * gap),
+                fills: vec![(r, theme().band, 8.0 * s)],
+                texts: vec![(
+                    copy::TASKS_CHANGE.text.to_string(),
+                    [r.x + 12.0 * s, r.y + (bh - line_h(LINE_PT * s)) * 0.5],
+                    LINE_PT * s,
+                    theme().fg,
+                )],
+                hits: vec![(r, ListHit::Change(path.to_string()))],
+                ..Default::default()
+            };
+            at += item.rect.h;
+            items.push(item);
+        }
+        if let Some((label, time)) = self.change_sent.get(path) {
+            let text = copy::TASKS_CHANGE_SENT
+                .fill(None, &[("label", label.as_str()), ("time", time.as_str())])
+                .trim()
+                .to_string();
+            let item = self.wrapped(&text, DIM_PT, theme().dim, inner, at);
+            at += item.rect.h;
+            items.push(item);
+        }
+        let Some(section) = self
+            .change
+            .as_ref()
+            .filter(|c| c.path == path)
+            .and_then(|c| c.section.as_ref())
+        else {
+            return items;
+        };
+        let top = at;
+        let mut texts = Vec::new();
+        let mut ty = at + 6.0 * s;
+        let mut put = |text: &str, pt: f32, colour: [f32; 4], ty: &mut f32| {
+            let px = pt * s;
+            for l in crate::agent::wrap_hard(text, crate::agent::columns(inner.w, px)) {
+                texts.push((l, [inner.x, *ty], px, colour));
+                *ty += line_h(px);
+            }
+        };
+        let heading = match &section.recipient {
+            Some((_, name, _)) => copy::TASKS_CHANGE_TO
+                .fill(None, &[("agent", name.as_str())])
+                .trim()
+                .to_string(),
+            None => copy::TASKS_CHANGE_NO_AGENT.text.to_string(),
+        };
+        put(&heading, LINE_PT, theme().fg, &mut ty);
+        ty += 2.0 * s;
+        match &section.shown {
+            ChangeShown::Rendering => {}
+            ChangeShown::Text(text) => put(text, DIM_PT, theme().fg, &mut ty),
+            ChangeShown::Error(e) => put(e, DIM_PT, theme().accent, &mut ty),
+        }
+        ty += 2.0 * s;
+        put(copy::TASKS_CHANGE_NOTE.text, DIM_PT, theme().dim, &mut ty);
+        if section.recipient.as_ref().is_some_and(|r| r.2) {
+            put(
+                copy::TASKS_CHANGE_WORKING.text,
+                DIM_PT,
+                theme().dim,
+                &mut ty,
+            );
+        }
+        let mut buttons = Vec::new();
+        if section.recipient.is_some() && matches!(section.shown, ChangeShown::Text(_)) {
+            buttons.push((copy::TASKS_CHANGE_SEND.text, ListHit::SpecPromptSend));
+        }
+        buttons.push((copy::CANCEL.text, ListHit::SpecPromptCancel));
+        let mut fills = Vec::new();
+        let mut hits = Vec::new();
+        let (mut bx, mut by) = (inner.x, ty + gap);
+        for (label, hit) in buttons {
+            if bx > inner.x && bx + bw > inner.x + inner.w {
+                bx = inner.x;
+                by += bh + gap;
+            }
+            let r = Rect::new(bx, by, bw, bh);
+            fills.push((r, theme().band, 8.0 * s));
+            texts.push((
+                label.to_string(),
+                [r.x + 12.0 * s, r.y + (bh - line_h(LINE_PT * s)) * 0.5],
+                LINE_PT * s,
+                theme().fg,
+            ));
+            hits.push((r, hit));
+            bx += bw + gap;
+        }
+        let end = by + bh + 6.0 * s;
+        items.push(Item {
+            rect: Rect::new(inner.panel_x, top, inner.panel_w, end - top),
+            texts,
+            fills,
+            hits,
+            ..Default::default()
+        });
+        items
+    }
+
+    /// `text` wrapped to the card's width at `y`, in one block.
+    fn wrapped(&self, text: &str, pt: f32, colour: [f32; 4], inner: Inner, y: f32) -> Item {
+        let s = self.s;
+        let px = pt * s;
+        let mut texts = Vec::new();
+        let mut ty = y + 2.0 * s;
+        for l in crate::agent::wrap_hard(text, crate::agent::columns(inner.w, px)) {
+            texts.push((l, [inner.x, ty], px, colour));
+            ty += line_h(px);
+        }
+        Item {
+            rect: Rect::new(inner.panel_x, y, inner.panel_w, ty + 2.0 * s - y),
+            texts,
+            ..Default::default()
+        }
+    }
+
+    /// The spec cards whose change prompts are to be asked for with
+    /// `prompts.list` (plan 20261206_03, 3.4 item 1): those laid out and
+    /// not yet asked; each is asked once until [`Self::reask_prompts`].
+    pub fn take_prompt_asks(&mut self) -> Vec<String> {
+        let paths: Vec<String> = self
+            .spec_paths
+            .iter()
+            .filter(|p| !self.prompts_asked.contains(*p))
+            .cloned()
+            .collect();
+        self.prompts_asked.extend(paths.iter().cloned());
+        paths
+    }
+
+    /// The overview's refresh: every spec card's prompts are asked again.
+    pub fn reask_prompts(&mut self) {
+        self.prompts_asked.clear();
+    }
+
+    /// `prompts.list`'s answer for `path`: its prompts, or none on an
+    /// error, which draws no **Change…**.
+    pub fn prompts_listed(&mut self, path: &str, result: Result<&serde_json::Value, &str>) {
+        let prompts = match result {
+            Ok(v) => SpecPrompt::of(v),
+            Err(e) => {
+                log::warn!("active tasks: prompts.list for {path}: {e}");
+                Vec::new()
+            }
+        };
+        if self.prompts.get(path) != Some(&prompts) {
+            self.prompts.insert(path.to_string(), prompts);
+            self.relayout();
+        }
+    }
+
+    /// The plan row of `path`, as the plugin gave it.
+    fn plan_row(&self, path: &str) -> Option<&PolicyPlanGroup> {
+        self.overview
+            .as_ref()?
+            .plans
+            .iter()
+            .find(|p| p.path == path)
+    }
+
+    /// A tap on `path`'s **Change…** (3.4 item 2): the menu of its `plan`
+    /// prompts, a divider, then its `question` prompts, drawn disabled
+    /// while the plan has no open question.
+    pub fn change_tapped(&mut self, path: &str) -> ChangeStep {
+        let prompts = self.prompts.get(path).cloned().unwrap_or_default();
+        if prompts.is_empty() {
+            return ChangeStep::Nothing;
+        }
+        let has_questions = self.plan_row(path).is_some_and(|p| !p.questions.is_empty());
+        let item = |p: &SpecPrompt| PopupItem::action(format!("{SPEC_MENU}p:{}", p.id), &p.label);
+        let plan: Vec<PopupItem> = prompts
+            .iter()
+            .filter(|p| p.scope.is_empty() || p.scope == "plan")
+            .map(item)
+            .collect();
+        let question: Vec<PopupItem> = prompts
+            .iter()
+            .filter(|p| p.scope == "question")
+            .map(|p| item(p).with_enabled(has_questions))
+            .collect();
+        let mut items = plan;
+        if !question.is_empty() {
+            if !items.is_empty() {
+                items.push(PopupItem::separator());
+            }
+            items.extend(question);
+        }
+        self.change = Some(Change {
+            path: path.to_string(),
+            prompt: None,
+            question: None,
+            section: None,
+        });
+        self.relayout();
+        ChangeStep::Menu(items)
+    }
+
+    /// The **Change…** button of the change being asked for, on the
+    /// screen: the menus' anchor.
+    pub fn change_anchor(&self) -> Option<Rect> {
+        let path = self.change.as_ref()?.path.clone();
+        self.hits()
+            .into_iter()
+            .find(|(_, h)| *h == ListHit::Change(path.clone()))
+            .map(|(r, _)| r)
+    }
+
+    /// An item of the change menus chosen, its id after [`SPEC_MENU`]:
+    /// a `question` prompt opens the menu of the plan's open questions
+    /// (`N. lead`); then the note, or the render.
+    pub fn change_chosen(&mut self, id: &str) -> ChangeStep {
+        let Some(change) = &mut self.change else {
+            return ChangeStep::Nothing;
+        };
+        if let Some(pid) = id.strip_prefix("p:") {
+            let path = change.path.clone();
+            let Some(prompt) = self
+                .prompts
+                .get(&path)
+                .and_then(|list| list.iter().find(|p| p.id == pid))
+                .cloned()
+            else {
+                return ChangeStep::Nothing;
+            };
+            let question = prompt.scope == "question";
+            if let Some(c) = &mut self.change {
+                c.prompt = Some(prompt);
+                c.question = None;
+            }
+            if question {
+                let items = self
+                    .plan_row(&path)
+                    .map(|p| {
+                        p.questions
+                            .iter()
+                            .map(|q| {
+                                let words = q
+                                    .lead
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty())
+                                    .unwrap_or(q.text.trim());
+                                let label = format!("{}. {words}", q.n);
+                                let label = if label.chars().count() > QUESTION_MENU_MAX {
+                                    let kept: String =
+                                        label.chars().take(QUESTION_MENU_MAX - 1).collect();
+                                    format!("{}\u{2026}", kept.trim_end())
+                                } else {
+                                    label
+                                };
+                                PopupItem::action(format!("{SPEC_MENU}q:{}", q.n), label)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    return ChangeStep::Nothing;
+                }
+                return ChangeStep::Menu(items);
+            }
+            return self.change_next();
+        }
+        if let Some(n) = id.strip_prefix("q:").and_then(|n| n.parse().ok()) {
+            change.question = Some(n);
+            return self.change_next();
+        }
+        ChangeStep::Nothing
+    }
+
+    /// After the prompt (and its question) is chosen: the note when the
+    /// prompt takes one (3.4 item 3), else the render.
+    fn change_next(&mut self) -> ChangeStep {
+        let Some(change) = &self.change else {
+            return ChangeStep::Nothing;
+        };
+        let Some(prompt) = &change.prompt else {
+            return ChangeStep::Nothing;
+        };
+        if prompt.note {
+            let title = self
+                .plan_row(&change.path)
+                .and_then(|p| p.title.clone())
+                .unwrap_or_else(|| change.path.rsplit('/').next().unwrap_or("").to_string());
+            return ChangeStep::Note(
+                copy::TASKS_CHANGE_CHIP
+                    .fill(None, &[("plan", title.as_str())])
+                    .trim()
+                    .to_string(),
+            );
+        }
+        self.change_render(None)
+    }
+
+    /// The owner's note, submitted from the message card: the render.
+    pub fn note_given(&mut self, note: &str) -> ChangeStep {
+        self.change_render(Some(note))
+    }
+
+    /// Opens the confirmation section, rendering, with its agent (3.4
+    /// item 4), and gives `prompts.render`'s params.
+    fn change_render(&mut self, note: Option<&str>) -> ChangeStep {
+        let Some(change) = &self.change else {
+            return ChangeStep::Nothing;
+        };
+        let Some(prompt) = &change.prompt else {
+            return ChangeStep::Nothing;
+        };
+        let mut params = serde_json::json!({ "path": change.path, "id": prompt.id });
+        if let Some(n) = change.question {
+            params["question"] = serde_json::json!(n);
+        }
+        if let Some(note) = note {
+            params["note"] = serde_json::json!(note);
+        }
+        let recipient = self.recipient(&change.path);
+        if let Some(c) = &mut self.change {
+            c.section = Some(ChangeSection {
+                shown: ChangeShown::Rendering,
+                recipient,
+            });
+        }
+        self.relayout();
+        ChangeStep::Render(params)
+    }
+
+    /// The agent a change to `path` goes to (3.4 item 4), by
+    /// [`spec_prompt_recipient`]: its pane, shown name and whether it is
+    /// working.
+    fn recipient(&self, path: &str) -> Option<(String, String, bool)> {
+        let projects = self.projects(&self.projects_order);
+        let (project, g) = projects.iter().find_map(|pr| {
+            pr.plans
+                .iter()
+                .find(|g| g.plan.as_ref().is_some_and(|p| p.path == path))
+                .map(|g| (pr, g))
+        })?;
+        let a = spec_prompt_recipient(g, project, &self.agents)?;
+        Some((
+            a.pane_id.clone(),
+            flankr_companion::cross::shown_name(a),
+            agent_works(a),
+        ))
+    }
+
+    /// `prompts.render`'s answer: its text, or its error, in the section.
+    pub fn rendered(&mut self, result: Result<&serde_json::Value, &str>) {
+        let Some(section) = self
+            .change
+            .as_mut()
+            .and_then(|c| c.section.as_mut())
+            .filter(|s| s.shown == ChangeShown::Rendering)
+        else {
+            return;
+        };
+        section.shown = match result {
+            Ok(v) => match v.get("text").and_then(|t| t.as_str()) {
+                Some(t) if !t.is_empty() => ChangeShown::Text(t.to_string()),
+                _ => ChangeShown::Error("prompts.render gave no text".to_string()),
+            },
+            Err(e) => ChangeShown::Error(e.to_string()),
+        };
+        self.relayout();
+    }
+
+    /// **Send** (3.4 items 6 and 7): the message to send, the rendered
+    /// text unchanged, to its agent; the section closes and the plan's
+    /// **Sent** line shows `time`. `None` without a text or an agent.
+    pub fn change_send(&mut self, time: &str) -> Option<flankr_companion::Input> {
+        let change = self.change.as_ref()?;
+        let section = change.section.as_ref()?;
+        let (ChangeShown::Text(text), Some((pane_id, _, _))) = (&section.shown, &section.recipient)
+        else {
+            return None;
+        };
+        let input = flankr_companion::Input::SendMessage {
+            pane_id: pane_id.clone(),
+            text: text.clone(),
+            label: SPEC_PROMPT_LABEL.to_string(),
+        };
+        let label = change
+            .prompt
+            .as_ref()
+            .map(|p| p.label.clone())
+            .unwrap_or_default();
+        self.change_sent
+            .insert(change.path.clone(), (label, time.to_string()));
+        self.change = None;
+        self.relayout();
+        Some(input)
+    }
+
+    /// **Cancel**, or the note's card closed unsent: the change ends and
+    /// nothing is sent.
+    pub fn change_cancel(&mut self) {
+        if self.change.take().is_some() {
+            self.relayout();
         }
     }
 
@@ -4618,5 +5131,288 @@ mod tests {
         assert_eq!(elapsed_text(60), "1m");
         assert_eq!(elapsed_text(3599), "59m");
         assert_eq!(elapsed_text(3600 + 5 * 60), "1h 5m");
+    }
+
+    /// The plan A of `spec_list`.
+    const A: &str = "docs/design/20261112_02_A_PLAN.md";
+
+    /// The planning plugin's `prompts.list` answer for plan A, as the fake
+    /// daemon gives it: two `plan` prompts (the second taking a note) and
+    /// one `question` prompt.
+    fn three_prompts() -> serde_json::Value {
+        json!({"prompts": [
+            {"id": "propose-answers", "label": "Propose answers to the open questions",
+             "scope": "plan", "note": false},
+            {"id": "request-change", "label": "Request a change\u{2026}",
+             "scope": "plan", "note": true},
+            {"id": "rework-question", "label": "Propose a change for this question",
+             "scope": "question", "note": false}
+        ]})
+    }
+
+    /// `spec_list` with its prompts asked and answered: plan A's three,
+    /// the other spec's none.
+    fn prompted() -> PlanList {
+        let mut l = spec_list();
+        let asked = l.take_prompt_asks();
+        for path in &asked {
+            if path == A {
+                l.prompts_listed(path, Ok(&three_prompts()));
+            } else {
+                l.prompts_listed(path, Ok(&json!({"prompts": []})));
+            }
+        }
+        l
+    }
+
+    /// The ids and kinds of a menu's items.
+    fn menu_ids(items: &[PopupItem]) -> Vec<(String, bool)> {
+        items
+            .iter()
+            .map(|i| (i.id.to_string(), i.enabled))
+            .collect()
+    }
+
+    /// Plan 20261206_03, step 5's Done when and 3.4 item 1: each spec card's
+    /// prompts are asked once (again on a refresh); **Change…** only on a
+    /// spec card whose `prompts.list` gave prompts; none for an empty
+    /// answer (no `spec_prompts` configured), an error, or a card that is
+    /// not a spec.
+    #[test]
+    fn the_change_button_only_on_spec_cards_with_prompts() {
+        let mut l = spec_list();
+        let asked = l.take_prompt_asks();
+        assert_eq!(asked.len(), 2, "both specs: {asked:?}");
+        assert!(asked.contains(&A.to_string()));
+        assert!(l.take_prompt_asks().is_empty(), "once");
+        l.reask_prompts();
+        assert_eq!(l.take_prompt_asks().len(), 2, "again on a refresh");
+        let changes = |l: &PlanList| {
+            l.hits()
+                .into_iter()
+                .filter_map(|(_, h)| match h {
+                    ListHit::Change(p) => Some(p),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(changes(&l).is_empty(), "none before the answer");
+        for path in &asked {
+            l.prompts_listed(path, Ok(&json!({"prompts": []})));
+        }
+        assert!(changes(&l).is_empty(), "no spec_prompts configured");
+        l.prompts_listed(A, Ok(&three_prompts()));
+        assert_eq!(changes(&l), [A.to_string()]);
+        assert!(l.texts().contains(&"Change\u{2026}".to_string()));
+        check_layout(&l);
+        l.prompts_listed(A, Err("no such method"));
+        assert!(changes(&l).is_empty(), "an error draws none");
+        // Not a spec: not asked, no button.
+        let mut l = prompted();
+        let mut o = l.overview.clone().unwrap();
+        o.plans[0].status = Some("Implemented".into());
+        l.set_overview(Some(o), Grouping::ByPlan);
+        l.reask_prompts();
+        assert!(!l.take_prompt_asks().contains(&A.to_string()));
+        assert!(changes(&l).is_empty());
+    }
+
+    /// Step 5's Done when and 3.4 item 2: the menu's `plan` prompts, a
+    /// divider, its `question` prompt; that one opens the menu of the
+    /// plan's open questions, and one chosen renders with its number; with
+    /// no open question it is drawn disabled.
+    #[test]
+    fn the_change_menu_has_its_divider_and_a_question_opens_the_question_menu() {
+        let mut l = prompted();
+        let ChangeStep::Menu(items) = l.change_tapped(A) else {
+            panic!("a menu");
+        };
+        assert_eq!(
+            menu_ids(&items),
+            [
+                ("spec:p:propose-answers".to_string(), true),
+                ("spec:p:request-change".to_string(), true),
+                (String::new(), true),
+                ("spec:p:rework-question".to_string(), true),
+            ]
+        );
+        assert_eq!(items[2].kind, libcontrols::PopupItemKind::Separator);
+        assert!(l.change_anchor().is_some(), "anchored at the button");
+        assert_eq!(
+            crate::menu::Choice::parse("spec:p:rework-question"),
+            Some(crate::menu::Choice::Spec("p:rework-question".into()))
+        );
+        let ChangeStep::Menu(questions) = l.change_chosen("p:rework-question") else {
+            panic!("the question menu");
+        };
+        let labels: Vec<&str> = questions.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels.len(), 3);
+        assert!(labels[0].starts_with("1. Whether") && labels[0].ends_with('\u{2026}'));
+        assert_eq!(labels[1], "2. Who receives the prompts.");
+        assert_eq!(&*questions[1].id, "spec:q:2");
+        assert_eq!(
+            l.change_chosen("q:2"),
+            ChangeStep::Render(json!({"path": A, "id": "rework-question", "question": 2}))
+        );
+        // No open question: the question prompt is disabled.
+        let mut o = l.overview.clone().unwrap();
+        o.plans[0].questions.clear();
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let ChangeStep::Menu(items) = l.change_tapped(A) else {
+            panic!("a menu");
+        };
+        assert!(!items[3].enabled);
+    }
+
+    /// `prompted` with plan A also linked to p3 by its goal, and the
+    /// `propose-answers` change rendered with `text`.
+    fn rendered_with(text: &str) -> PlanList {
+        let mut l = prompted();
+        let mut o = l.overview.clone().unwrap();
+        o.plans[0]
+            .agents
+            .push(serde_json::from_value(json!({"pane_id": "p3", "linked_by": "goal"})).unwrap());
+        l.set_overview(Some(o), Grouping::ByPlan);
+        l.change_tapped(A);
+        assert_eq!(
+            l.change_chosen("p:propose-answers"),
+            ChangeStep::Render(json!({"path": A, "id": "propose-answers"}))
+        );
+        l.rendered(Ok(&json!({"text": text, "chars": text.len()})));
+        l
+    }
+
+    /// A rendered text long enough to wrap, ending with the daemon's tail.
+    const RENDERED: &str = "Please start a subagent to read docs/design/20261112_02_A_PLAN.md, the \
+        20261112 plan Plan policy agent, and propose an answer to each of its open questions, \
+        with your reasons. Do not change the plan file now. Report the proposal to me; under \
+        this repository's rules, a plan is amended only after I agree, as one amendment.";
+
+    /// Step 5's Done when and 3.4 items 4 to 7: the confirmation section
+    /// heads **Send to** the goal-linked agent, shows the full text, and
+    /// meets neither the next card nor, scrolled to the end, what is under
+    /// the list; **Send** gives exactly one owner message, the rendered
+    /// text unchanged, labelled `spec_prompt`, to that pane, and leaves
+    /// the **Sent** line.
+    #[test]
+    fn a_rendered_change_shows_its_full_text_and_sends_once_to_the_goal_linked_pane() {
+        let mut l = rendered_with(RENDERED);
+        let t = l.texts();
+        assert!(t.contains(&"Send to Claude p3".to_string()), "{t:?}");
+        let (card, _) = card_with(&l, "Send to Claude p3");
+        let section = card
+            .items
+            .iter()
+            .find(|i| i.texts.iter().any(|t| t.0 == "Send to Claude p3"))
+            .unwrap();
+        let lines: Vec<&str> = section
+            .texts
+            .iter()
+            .filter(|t| t.3 == theme().fg && t.2 == DIM_PT * l.s)
+            .map(|t| t.0.as_str())
+            .collect();
+        assert!(lines.len() > 2, "wrapped: {lines:?}");
+        assert_eq!(lines.join(" "), RENDERED, "the full text, nothing cut");
+        assert!(t.contains(&copy::TASKS_CHANGE_NOTE.text.to_string()));
+        check_layout(&l);
+        // Scrolled to the end, the buttons are inside the viewport, above
+        // the bottom controls under it.
+        let v = Rect::new(0.0, 100.0, 1080.0, 700.0);
+        l.set_viewport(v, 2.0);
+        for id in 0..8 {
+            drag(
+                &mut l,
+                80 + id,
+                [500.0, v.y + v.h - 20.0],
+                [500.0, v.y + 20.0],
+            );
+            l.tick(Duration::from_secs(5));
+        }
+        check_layout(&l);
+        let send = rect_of(&l, &ListHit::SpecPromptSend);
+        assert!(send.y + send.h <= v.y + v.h, "{send:?} in {v:?}");
+        assert_eq!(tap(&mut l, send.center()), Some(ListHit::SpecPromptSend));
+        // The app's handler: exactly one message, as sent.
+        let input = l.change_send("21:40");
+        assert_eq!(
+            input,
+            Some(flankr_companion::Input::SendMessage {
+                pane_id: "p3".into(),
+                text: RENDERED.into(),
+                label: SPEC_PROMPT_LABEL.into(),
+            })
+        );
+        assert_eq!(l.change_send("21:41"), None, "once");
+        let t = l.texts();
+        assert!(!t.contains(&"Send to Claude p3".to_string()), "closed");
+        assert!(
+            t.contains(&"Sent \"Propose answers to the open questions\" at 21:40".to_string()),
+            "{t:?}"
+        );
+        check_layout(&l);
+    }
+
+    /// Step 5's Done when and 3.4 items 3 and 5: Cancel sends nothing and
+    /// closes the section; a note prompt asks for the note with its chip,
+    /// and the note goes into the render; a render error shows with
+    /// Cancel only; with no agent, no Send.
+    #[test]
+    fn cancel_sends_nothing_and_a_note_or_an_error_shows_in_the_section() {
+        let mut l = rendered_with(RENDERED);
+        let cancel = rect_of(&l, &ListHit::SpecPromptCancel);
+        assert_eq!(
+            tap(&mut l, cancel.center()),
+            Some(ListHit::SpecPromptCancel)
+        );
+        l.change_cancel();
+        assert_eq!(l.change_send("21:40"), None, "nothing sent");
+        assert!(!l.texts().contains(&"Send to Claude p3".to_string()));
+        // A note prompt: the chip, then the note in the render.
+        l.change_tapped(A);
+        assert_eq!(
+            l.change_chosen("p:request-change"),
+            ChangeStep::Note("Change to Plan policy agent".into())
+        );
+        assert_eq!(
+            l.note_given("make it shorter"),
+            ChangeStep::Render(
+                json!({"path": A, "id": "request-change", "note": "make it shorter"})
+            )
+        );
+        // The daemon refuses it: the error, Cancel only.
+        l.rendered(Err("the result is 4100 characters, over 4000"));
+        assert!(
+            l.texts()
+                .contains(&"the result is 4100 characters, over 4000".to_string())
+        );
+        assert!(!l.hits().iter().any(|(_, h)| *h == ListHit::SpecPromptSend));
+        assert!(
+            l.hits()
+                .iter()
+                .any(|(_, h)| *h == ListHit::SpecPromptCancel)
+        );
+        assert_eq!(l.change_send("21:40"), None);
+        check_layout(&l);
+        // No agent on the plan or the project: its line, no Send.
+        let mut l = prompted();
+        let mut o = l.overview.clone().unwrap();
+        o.plans[0].agents.clear();
+        o.plans[1].agents.clear();
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let mut agents = l.agents.clone();
+        agents.retain(|a| a.pane_id == "p4");
+        l.set_agents(&agents);
+        l.change_tapped(A);
+        l.change_chosen("p:propose-answers");
+        l.rendered(Ok(&json!({"text": "Please.", "chars": 7})));
+        assert!(
+            l.texts()
+                .contains(&copy::TASKS_CHANGE_NO_AGENT.text.to_string()),
+            "{:?}",
+            l.texts()
+        );
+        assert!(!l.hits().iter().any(|(_, h)| *h == ListHit::SpecPromptSend));
+        assert_eq!(l.change_send("21:40"), None);
+        check_layout(&l);
     }
 }

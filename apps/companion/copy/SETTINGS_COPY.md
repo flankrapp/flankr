@@ -1044,3 +1044,46 @@ flankr-companion builds its row, with no key here.
 # [Copy] tasks_question_recommended
 
 - text: recommended
+
+A spec card's change prompts (docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md,
+3.4): the button, the note's chip, and the confirmation section before
+anything is sent.
+
+# [Copy] tasks_change
+
+- text: Change…
+
+# [Copy] tasks_change_chip
+
+- [abc] plan: the plan's title
+- text: |
+    Change to {{ [abc] plan }}
+
+# [Copy] tasks_change_to
+
+- [abc] agent: the agent's shown name
+- text: |
+    Send to {{ [abc] agent }}
+
+# [Copy] tasks_change_note
+
+- text: It asks the agent to start a subagent; the plan is not changed until you agree
+
+# [Copy] tasks_change_working
+
+- text: It is working; your message waits for its turn
+
+# [Copy] tasks_change_no_agent
+
+- text: No agent is working on this plan or project
+
+# [Copy] tasks_change_send
+
+- text: Send
+
+# [Copy] tasks_change_sent
+
+- [abc] label: the prompt's label
+- [abc] time: HH:MM
+- text: |
+    Sent "{{ [abc] label }}" at {{ [abc] time }}
