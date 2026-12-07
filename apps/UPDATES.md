@@ -547,3 +547,20 @@ These changes came before the app had version numbers.
   text.
 - An active plan's quiet subagents fold inside that plan's card, under
   "N inactive", instead of under the project's.
+
+## 0.8.8 — 2026-12-06
+
+**Changed**
+- On the active tasks screen, projects with work going on come first,
+  and a dotted line separates the quiet ones below them.
+- Each project shows up to five recent plans, and every plan being built
+  or with a task, however old. Plans untouched for three days that are
+  neither are hidden.
+- A plan with no session shows as a short card with just its title.
+- "N inactive" now holds only quiet tasks that still have sessions.
+- Project headings no longer fold; their arrow still opens the
+  project's main agent.
+
+**Removed**
+- Policy lines that can no longer be acted on. The latest stop, and why,
+  stays.

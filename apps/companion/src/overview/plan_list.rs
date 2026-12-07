@@ -6,7 +6,8 @@
 //!
 //! - **A project's line**, its folder's name; projects by most recent
 //!   activity, the order kept while a finger was down in the last
-//!   [`RESORT_AFTER`]; tap to fold.
+//!   [`RESORT_AFTER`]; the active projects first, then a dotted line and
+//!   the inactive ones (plan 20261116_02, 2.4); no fold.
 //! - **A plan's row** per plan of the project, 2 lines: its title and
 //!   waiting marks (amber, confirmations; blue, questions), and, for a
 //!   task (a plan Build was chosen on), the right-side glyph that turns
@@ -43,8 +44,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use flankr_companion::policy::{
-    PlanGroup, PolicyAgentLink, PolicyDecision, PolicyOverview, PolicyPlanGroup, ProjectGroup,
-    in_project,
+    CardActivity, CardPlace, PlanGroup, PolicyAgentLink, PolicyDecision, PolicyOverview,
+    PolicyPlanGroup, PolicyShown, ProjectGroup, card_place, has_allocated_session, in_project,
+    order_projects, policy_shown, project_active, shown_plans,
 };
 use libcontrols::{DrawContext, Rect};
 use libflankr_proto::common::{AgentInfo, ChildInfo, Turn};
@@ -87,6 +89,8 @@ const CARD_RADIUS: f32 = 10.0;
 const BUTTON_GAP: f32 = 6.0;
 /// A heading's height: *Not on a plan*, a notice, *N hidden*.
 const LINE_H: f32 = 30.0;
+/// The dotted divider's height (plan 20261116_02, 2.4 item 2).
+const DIVIDER_H: f32 = 16.0;
 const TITLE_PT: f32 = 15.0;
 const LINE_PT: f32 = 13.0;
 const DIM_PT: f32 = 11.0;
@@ -100,9 +104,9 @@ const SECTION: &str = "section:";
 /// What a tap in the list asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListHit {
-    /// Fold or unfold: a project (`project:<root>`), a plan's group (its
-    /// path), *Not on a plan* (empty), a project's inactive tasks
-    /// (`inactive:<root>`), or a card's section (`section:<path>`).
+    /// Fold or unfold: a plan's group (its path), a project's inactive
+    /// tasks with sessions (`inactive:<root>`), or a card's section
+    /// (`section:<path>`).
     Fold(String),
     /// The task's glyph: autocontinue on (`true`) or off.
     Autocontinue { path: String, on: bool },
@@ -644,10 +648,22 @@ impl PlanList {
             .collect()
     }
 
-    /// The groups by project, the projects in `order` first.
+    /// The groups by project, the projects in `order` first: of the
+    /// plugin's plans, those [`shown_plans`] keeps at the wall clock
+    /// (plan 20261116_02, 2.3); a pane of a plan it leaves out is on no
+    /// plan.
     fn projects(&self, order: &[String]) -> Vec<ProjectGroup> {
         match (&self.overview, self.grouping) {
-            (Some(o), Grouping::ByPlan) => o.by_project(&self.agents, order),
+            (Some(o), Grouping::ByPlan) => {
+                let shown = PolicyOverview {
+                    plans: shown_plans(&o.plans, self.wall())
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                    ..o.clone()
+                };
+                shown.by_project(&self.agents, order)
+            }
             _ => PolicyOverview::default().by_project(&self.agents, order),
         }
     }
@@ -782,25 +798,26 @@ impl PlanList {
             .map(|(a, _)| a.pane_id.clone())
             .collect();
         let wall = self.wall();
+        // Each project's cards and where each goes (plan 20261116_02, 2.4
+        // item 4), and whether the project is active (item 1).
+        let mut placed: Vec<Placed> = Vec::new();
+        let mut active: Vec<bool> = Vec::new();
         for project in &projects {
+            let root = project.key();
+            let mut heading = None;
             if let Some(pr) = &project.project {
-                let key = format!("project:{}", project.key());
+                let key = format!("project:{root}");
                 let card = self.card(&key, || {
                     // Its arrow opens its main agent (2.5).
                     let main = project.main_agent(&self.agents).map(|a| a.pane_id.clone());
-                    let item = self.project_line(pr, &key, main, 0.0, w);
+                    let item = self.project_line(pr, main, 0.0, w);
                     let h = item.rect.h;
                     (vec![item], h, 0)
                 });
-                shown.push(key.clone());
                 cards.push((key.clone(), card));
-                if self.folded.contains(&key) {
-                    continue;
-                }
+                heading = Some(key);
             }
-            // Each card of the project, and whether it is inactive (the
-            // active tasks overview plan, 2.3).
-            let mut units: Vec<(bool, String)> = Vec::new();
+            let mut units: Vec<(String, CardActivity)> = Vec::new();
             for g in &project.plans {
                 if g.plan.is_none() && g.agents.is_empty() {
                     continue;
@@ -814,27 +831,25 @@ impl PlanList {
                         }
                         back.push(p.path.clone());
                     }
-                    let active = self.plan_active(g);
-                    let key = format!("plan:{}", p.path);
-                    let card = self.card(&key, || self.plan_card(g, active, wall, w));
+                    let activity = self.plan_activity(g, root);
+                    let compact = card_place(&activity) == CardPlace::Compact;
+                    let key = format!("plan:{}:{compact}", p.path);
+                    let card = self.card(&key, || {
+                        self.plan_card(g, activity.active(), compact, wall, w)
+                    });
                     cards.push((key.clone(), card));
-                    units.push((!active, key));
+                    units.push((key, activity));
                     continue;
                 }
                 // Not on a plan: its line, then each agent as a card.
                 let key = "rest".to_string();
                 let card = self.card(&key, || {
-                    let mut item =
-                        self.line(copy::TASKS_NOT_ON_A_PLAN.text, TITLE_PT, theme().fg, w);
-                    item.taps.push((item.rect, ListHit::Fold(String::new())));
+                    let item = self.line(copy::TASKS_NOT_ON_A_PLAN.text, TITLE_PT, theme().fg, w);
                     let h = item.rect.h;
                     (vec![item], h, 0)
                 });
                 cards.push((key.clone(), card));
-                units.push((false, key));
-                if self.folded.contains("") {
-                    continue;
-                }
+                heading = Some(key);
                 for (agent, link) in &g.agents {
                     let key = format!("session:{}", agent.pane_id);
                     let goal = goals
@@ -843,7 +858,7 @@ impl PlanList {
                         .map(|(_, goal)| goal.as_str());
                     let card = self.card(&key, || self.session_card(agent, link.as_ref(), goal, w));
                     cards.push((key.clone(), card));
-                    units.push((!self.agent_active(agent, link.as_ref()), key));
+                    units.push((key, self.session_activity(agent, link.as_ref())));
                 }
             }
             // The project's goal cards, after its plans.
@@ -859,28 +874,67 @@ impl PlanList {
                             (items, h, 0)
                         });
                         cards.push((key.clone(), card));
-                        units.push((!self.agent_active(a, None), key));
+                        units.push((key, self.session_activity(a, None)));
                     }
                 }
             }
-            // The active cards, then the closed **N inactive** section.
-            shown.extend(units.iter().filter(|(i, _)| !*i).map(|(_, k)| k.clone()));
-            let inactive = units.iter().filter(|(i, _)| *i).count();
-            if inactive > 0 {
-                let ikey = format!("inactive:{}", project.key());
-                // Closed by default (2.3 item 4; plan 20261116_02, 2.4
-                // item 4): open for this app session once tapped.
-                let open = self.disclosed.contains(project.key());
-                let key = format!("{ikey}:{inactive}:{open}");
+            let activities: Vec<CardActivity> = units.iter().map(|(_, a)| *a).collect();
+            active.push(project_active(&activities));
+            placed.push((
+                heading,
+                units
+                    .into_iter()
+                    .map(|(k, a)| (k, card_place(&a)))
+                    .collect(),
+            ));
+        }
+        // Active projects first, a dotted line, the inactive ones, then
+        // Not on a plan (2.4 items 1, 2 and 5).
+        let order = order_projects(&projects, &active);
+        for (n, &i) in order.order.iter().enumerate() {
+            if order.divider == Some(n) {
+                let key = "divider".to_string();
                 let card = self.card(&key, || {
-                    let item = self.inactive_line(inactive, &ikey, open, 0.0, w);
+                    let item = self.divider(w);
+                    let h = item.rect.h;
+                    (vec![item], h, 0)
+                });
+                shown.push(key.clone());
+                cards.push((key, card));
+            }
+            let (heading, units) = &placed[i];
+            shown.extend(heading.iter().cloned());
+            // The active cards, the compact ones, then the one disclosure
+            // for the inactive cards with allocated sessions (2.4 item 4).
+            for want in [CardPlace::Active, CardPlace::Compact] {
+                shown.extend(
+                    units
+                        .iter()
+                        .filter(|(_, at)| *at == want)
+                        .map(|(k, _)| k.clone()),
+                );
+            }
+            let disclosed: Vec<&String> = units
+                .iter()
+                .filter(|(_, at)| *at == CardPlace::Disclosed)
+                .map(|(k, _)| k)
+                .collect();
+            if !disclosed.is_empty() {
+                let root = projects[i].key();
+                let ikey = format!("inactive:{root}");
+                // Closed by default; open for this app session once tapped.
+                let open = self.disclosed.contains(root);
+                let n = disclosed.len();
+                let key = format!("{ikey}:{n}:{open}");
+                let card = self.card(&key, || {
+                    let item = self.inactive_line(n, &ikey, open, 0.0, w);
                     let h = item.rect.h;
                     (vec![item], h, 0)
                 });
                 shown.push(key.clone());
                 cards.push((key, card));
                 if open {
-                    shown.extend(units.iter().filter(|(i, _)| *i).map(|(_, k)| k.clone()));
+                    shown.extend(disclosed.into_iter().cloned());
                 }
             }
         }
@@ -932,9 +986,17 @@ impl PlanList {
 
     /// A plan's card (plan 20261116_02, 2.1 item 2): its header, its
     /// subagents, an active plan's quiet ones in a section of their own,
-    /// then its agents' events, each block after the one above it; and how
-    /// many of its rows were swiped away.
-    fn plan_card(&self, g: &PlanGroup, active: bool, wall: f64, w: f32) -> (Vec<Item>, f32, usize) {
+    /// then its agents' events, each block after the one above it, or,
+    /// `compact`, its header alone; and how many of its rows were swiped
+    /// away.
+    fn plan_card(
+        &self,
+        g: &PlanGroup,
+        active: bool,
+        compact: bool,
+        wall: f64,
+        w: f32,
+    ) -> (Vec<Item>, f32, usize) {
         let s = self.s;
         let inner = self.inner(w);
         let Some(p) = &g.plan else {
@@ -945,7 +1007,9 @@ impl PlanList {
         let header = self.header(g, inner, CARD_PAD * s);
         let mut y = header.rect.y + header.rect.h;
         blocks.push(header);
-        if !self.folded.contains(&p.path) {
+        // A compact card is its header alone (plan 20261116_02, 2.4 item
+        // 4).
+        if !compact && !self.folded.contains(&p.path) {
             // A plan's subagents, then its agents' events: no agent row
             // (the 01:52 EST amendment, items 3 and 5); an active plan's
             // quiet subagents in a section that opens.
@@ -1222,7 +1286,9 @@ impl PlanList {
             }
         }
         if let Some(p) = &g.plan {
-            let line = header_line(p, g);
+            let line = header_line(p, g, |d| {
+                self.decision_shown(d, true) != PolicyShown::Hidden
+            });
             if !line.is_empty() {
                 ty += 2.0 * s;
                 let cols = crate::agent::columns(inner.w - lead, dim_px);
@@ -1275,11 +1341,11 @@ impl PlanList {
         }
     }
 
-    /// A project's line: its folder's name; a tap folds it.
+    /// A project's heading: its folder's name, with no disclosure of its
+    /// own (plan 20261116_02, 2.4 item 3); its arrow opens its main agent.
     fn project_line(
         &self,
         p: &flankr_companion::policy::PolicyProject,
-        key: &str,
         main: Option<String>,
         y: f32,
         w: f32,
@@ -1292,18 +1358,12 @@ impl PlanList {
         } else {
             p.name.clone()
         };
-        // The drawn chevron, right while folded and down while open (2.4).
-        let open = !self.folded.contains(key);
-        let mut chevrons = vec![([PAD * s + 6.0 * s, y + h * 0.5], open, theme().accent)];
         // The arrow at the right edge, the right-pointing chevron in the
         // secondary ink, with the right ARROW_W of the row its own: it
-        // opens the project's main agent (2.5); none without an agent. The
-        // fold's tap is the rest of the row.
+        // opens the project's main agent (2.5); none without an agent.
         let arrow_w = if main.is_some() { ARROW_W * s } else { 0.0 };
-        let mut taps = vec![(
-            Rect::new(0.0, y, w - arrow_w, h),
-            ListHit::Fold(key.to_string()),
-        )];
+        let mut chevrons = Vec::new();
+        let mut taps = Vec::new();
         if let Some(pane) = main {
             chevrons.push(([w - PAD * s - 6.0 * s, y + h * 0.5], false, theme().dim));
             taps.push((
@@ -1314,12 +1374,8 @@ impl PlanList {
         Item {
             rect,
             texts: vec![(
-                ellipsis(
-                    &name,
-                    w - 2.0 * PAD * s - CHEVRON_W * s - arrow_w,
-                    LINE_PT * s,
-                ),
-                [(PAD + CHEVRON_W) * s, y + (h - line_h(LINE_PT * s)) * 0.5],
+                ellipsis(&name, w - 2.0 * PAD * s - arrow_w, LINE_PT * s),
+                [PAD * s, y + (h - line_h(LINE_PT * s)) * 0.5],
                 LINE_PT * s,
                 theme().accent,
             )],
@@ -1327,6 +1383,29 @@ impl PlanList {
             taps,
             key: None,
             chevrons,
+            ..Default::default()
+        }
+    }
+
+    /// The dotted line between the active projects and the inactive ones
+    /// (plan 20261116_02, 2.4 item 2): drawn only, with no tap.
+    fn divider(&self, w: f32) -> Item {
+        let s = self.s;
+        let h = DIVIDER_H * s;
+        let (dash, gap) = (4.0 * s, 4.0 * s);
+        let mut fills = Vec::new();
+        let mut x = PAD * s;
+        while x + dash <= w - PAD * s {
+            fills.push((
+                Rect::new(x, h * 0.5 - 0.5 * s, dash, 1.0 * s),
+                theme().dim,
+                0.0,
+            ));
+            x += dash + gap;
+        }
+        Item {
+            rect: Rect::new(0.0, 0.0, w, h),
+            fills,
             ..Default::default()
         }
     }
@@ -1509,19 +1588,70 @@ impl PlanList {
             })
     }
 
-    /// Whether `a`'s row is active (2.3 items 2 and 3): working, active
-    /// within [`INACTIVE_AFTER`], or waiting on the owner.
-    fn agent_active(&self, a: &AgentInfo, link: Option<&PolicyAgentLink>) -> bool {
-        agent_works(a)
-            || age_secs(a, self.wall()).is_some_and(|t| t <= INACTIVE_AFTER.as_secs_f64())
-            || self.waits(a, link)
+    /// How `d` shows (plan 20261116_02, 2.2), `newest` being whether it is
+    /// its pane's newest decision.
+    fn decision_shown(&self, d: &PolicyDecision, newest: bool) -> PolicyShown {
+        let open = d
+            .confirm_id
+            .is_some_and(|id| self.confirms.get(&id).is_some_and(Option::is_none));
+        policy_shown(d, newest, open)
     }
 
-    /// Whether a plan's row is active: one of its agents' is.
-    fn plan_active(&self, g: &PlanGroup) -> bool {
-        g.agents
+    /// Whether a decision of `a`'s can still cause an action (2.2 item 1):
+    /// its link's last, or one of its events'.
+    fn policy_actionable(&self, a: &AgentInfo, link: Option<&PolicyAgentLink>) -> bool {
+        let newest = self.newest_decision(&a.pane_id);
+        link.and_then(|l| l.last_decision.as_ref())
+            .is_some_and(|d| self.decision_shown(d, true) == PolicyShown::Actionable)
+            || self.events.get(&a.pane_id).is_some_and(|list| {
+                list.iter().any(|e| match &e.kind {
+                    EventKind::Decision(d) => {
+                        self.decision_shown(d, newest == Some(d.summary_serial))
+                            == PolicyShown::Actionable
+                    }
+                    _ => false,
+                })
+            })
+    }
+
+    /// The serial of the newest decision kept for `pane`.
+    fn newest_decision(&self, pane: &str) -> Option<u64> {
+        self.events
+            .get(pane)?
             .iter()
-            .any(|(a, l)| self.agent_active(a, l.as_ref()))
+            .filter_map(|e| match &e.kind {
+                EventKind::Decision(d) => Some((e.came, d.summary_serial)),
+                _ => None,
+            })
+            .max_by_key(|(came, _)| *came)
+            .map(|(_, serial)| serial)
+    }
+
+    /// What makes a plan's card and its project active (plan 20261116_02,
+    /// 2.4 item 1), and whether it has an allocated session under `root`.
+    fn plan_activity(&self, g: &PlanGroup, root: &str) -> CardActivity {
+        let wall = self.wall();
+        CardActivity {
+            task: g.plan.as_ref().is_some_and(|p| p.task),
+            owner_input: g.agents.iter().any(|(a, l)| self.waits(a, l.as_ref())),
+            session_active: g.agents.iter().any(|(a, _)| recent(a, wall)),
+            policy_actionable: g
+                .agents
+                .iter()
+                .any(|(a, l)| self.policy_actionable(a, l.as_ref())),
+            allocated: has_allocated_session(g, root),
+        }
+    }
+
+    /// The same for an agent's own card: its session is allocated.
+    fn session_activity(&self, a: &AgentInfo, link: Option<&PolicyAgentLink>) -> CardActivity {
+        CardActivity {
+            task: false,
+            owner_input: self.waits(a, link),
+            session_active: recent(a, self.wall()),
+            policy_actionable: self.policy_actionable(a, link),
+            allocated: true,
+        }
     }
 
     fn waiting(&self, g: &PlanGroup) -> (usize, usize) {
@@ -1582,7 +1712,10 @@ impl PlanList {
         if let Some(n) = a.subagents_running.filter(|n| *n > 0) {
             second.push_str(&format!(" \u{b7} {n} running"));
         }
-        if let Some(d) = link.and_then(|l| l.last_decision.as_ref()) {
+        if let Some(d) = link
+            .and_then(|l| l.last_decision.as_ref())
+            .filter(|d| self.decision_shown(d, true) != PolicyShown::Hidden)
+        {
             second.push_str(&format!(
                 " \u{b7} {}{}",
                 crate::agent::POLICY_LEAD,
@@ -1656,7 +1789,15 @@ impl PlanList {
             .map(|l| l.iter().collect())
             .unwrap_or_default();
         kept.sort_by_key(|e| e.came);
+        let newest = self.newest_decision(&a.pane_id);
         for e in &kept {
+            // A resolved or stale decision is left out; the newest stop
+            // stays as the outcome (plan 20261116_02, 2.2).
+            if let EventKind::Decision(d) = &e.kind
+                && self.decision_shown(d, newest == Some(d.summary_serial)) == PolicyShown::Hidden
+            {
+                continue;
+            }
             let open = e.open(&self.confirms);
             let (label, colour, buttons) = match &e.kind {
                 EventKind::Confirmation {
@@ -2148,6 +2289,10 @@ type RowSpec = (
     String,
 );
 
+/// A project's cards as placed (plan 20261116_02, 2.4): its heading's
+/// key, if it has one, and each card's key and place.
+type Placed = (Option<String>, Vec<(String, CardPlace)>);
+
 /// A question row's identity: its pane and its text.
 fn question_key(pane: &str, question: &str) -> String {
     format!("question/{pane}/{question}")
@@ -2204,7 +2349,11 @@ fn turn_word(a: &AgentInfo) -> String {
 /// implementation · idle* with none, else its status), its agents as
 /// short labels, the policy's last word (or *not armed* for a task not
 /// armed), and *N open questions*.
-pub fn header_line(p: &PolicyPlanGroup, g: &PlanGroup) -> String {
+pub fn header_line(
+    p: &PolicyPlanGroup,
+    g: &PlanGroup,
+    shown: impl Fn(&PolicyDecision) -> bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     let status = p.status.clone().unwrap_or_default();
     let building = !g.agents.is_empty();
@@ -2229,7 +2378,9 @@ pub fn header_line(p: &PolicyPlanGroup, g: &PlanGroup) -> String {
             .iter()
             .filter_map(|(_, l)| l.as_ref()?.last_decision.as_ref())
             .max_by(|a, b| a.at.cmp(&b.at));
-        if let Some(d) = newest {
+        // Only while it can cause an action, or a stop (plan 20261116_02,
+        // 2.2).
+        if let Some(d) = newest.filter(|d| shown(d)) {
             let mut w = format!("policy: {}", d.decision);
             if let Some(t) = clock(&d.at) {
                 w.push_str(&format!(" {t}"));
@@ -2272,6 +2423,12 @@ fn agent_label(a: &AgentInfo, link: Option<&PolicyAgentLink>) -> String {
 /// older daemon, which sends no `last_activity`, herdr's `working`.
 pub fn agent_works(a: &AgentInfo) -> bool {
     a.working || (a.last_activity.is_none() && a.status == "working")
+}
+
+/// Whether `a` is working, or produced within [`INACTIVE_AFTER`] of
+/// `wall` (2.3 item 2).
+fn recent(a: &AgentInfo, wall: f64) -> bool {
+    agent_works(a) || age_secs(a, wall).is_some_and(|t| t <= INACTIVE_AFTER.as_secs_f64())
 }
 
 /// Seconds since `a` last produced, at `wall`: from its `last_activity`,
@@ -2614,7 +2771,7 @@ mod tests {
         let at = l
             .order
             .iter()
-            .position(|k| k == &format!("plan:{path}"))
+            .position(|k| k.starts_with(&format!("plan:{path}:")))
             .unwrap();
         assert!(!l.texts().contains(&"old helper".to_string()), "closed");
         assert!(l.texts().contains(&"1 inactive".to_string()));
@@ -2782,18 +2939,19 @@ mod tests {
         let l = list();
         let t = l.texts();
         assert_eq!(t[0], "flankr", "{t:?}");
-        assert!(l.chevrons()[0], "open: the chevron points down");
+        // No disclosure on a project's heading (plan 20261116_02, 2.4 item
+        // 3): its one chevron is the arrow's, pointing right.
+        assert_eq!(l.chevrons(), [false], "{:?}", l.chevrons());
         let a = t.iter().position(|x| x == "Plan policy agent").unwrap();
         let b = t.iter().position(|x| x == "Active plans").unwrap();
         assert!(
             a < b,
             "the plan an agent moved in most recently first: {t:?}"
         );
+        // The policy's continue waits on no confirmation the app knows:
+        // no line (plan 20261116_02, 2.2 item 1).
         assert!(
-            t.contains(
-                &"step 3 of 9 \u{b7} claude \u{b7} plan/20261112_02 \u{b7} policy: continue 21:30"
-                    .to_string()
-            ),
+            t.contains(&"step 3 of 9 \u{b7} claude \u{b7} plan/20261112_02".to_string()),
             "{t:?}"
         );
         assert!(
@@ -2831,8 +2989,21 @@ mod tests {
                 pane_id: "p2".into(),
                 yes: true
             }));
+        // Its confirmation open, the continue can cause an action: its line.
+        let mut l = l;
+        l.confirm_opened("p1", 7, "continue", "plugin:policy", None);
+        assert!(
+            l.texts().contains(
+                &"step 3 of 9 \u{b7} claude \u{b7} plan/20261112_02 \u{b7} policy: continue 21:30"
+                    .to_string()
+            ),
+            "{:?}",
+            l.texts()
+        );
     }
 
+    /// Plan 20261116_02, 2.4 item 4: a plan with no session and no task
+    /// is a compact card, its header alone, shown with no disclosure.
     #[test]
     fn idle_and_drafts_without_agents_are_one_row() {
         let mut o = overview();
@@ -2842,17 +3013,6 @@ mod tests {
         o.plans[0].current_step = None;
         let mut l = list();
         l.set_overview(Some(o), Grouping::ByPlan);
-        // Plans with no agent are inactive: folded until opened.
-        assert!(
-            l.texts().contains(&"2 inactive".to_string()),
-            "{:?}",
-            l.texts()
-        );
-        assert!(
-            !l.texts()
-                .contains(&"In implementation \u{b7} idle".to_string())
-        );
-        open_inactive(&mut l);
         let t = l.texts();
         assert!(
             t.contains(&"In implementation \u{b7} idle".to_string()),
@@ -2862,6 +3022,7 @@ mod tests {
             t.contains(&"Draft \u{b7} 3 open questions".to_string()),
             "{t:?}"
         );
+        assert!(!t.iter().any(|x| x.ends_with("inactive")), "{t:?}");
         assert!(!l.glyphs().contains(&"\u{2442}".to_string()), "no children");
         // A row with no agent folds.
         assert!(
@@ -2869,6 +3030,7 @@ mod tests {
                 .iter()
                 .any(|(_, h)| *h == ListHit::Fold("docs/design/20261112_02_A_PLAN.md".into()))
         );
+        check_layout(&l);
     }
 
     #[test]
@@ -2893,6 +3055,8 @@ mod tests {
         assert_eq!(first(&l), "other");
     }
 
+    /// A plan's row opens its agent; a project's heading has no fold
+    /// (plan 20261116_02, 2.4 item 3).
     #[test]
     fn taps_open_the_agent_and_fold_the_project() {
         let mut l = list();
@@ -2911,22 +3075,17 @@ mod tests {
             l.touch(1, TouchPhase::Ended, c[0], c[1], Duration::from_millis(50)),
             Some(ListHit::Agent("p1".into()))
         );
-        let fold = l
-            .hits()
-            .into_iter()
-            .find(|(_, h)| *h == ListHit::Fold("project:/r/flankr".into()))
-            .unwrap()
-            .0;
-        let c = [fold.x + 20.0, fold.y + 10.0];
-        l.touch(2, TouchPhase::Started, c[0], c[1], Duration::ZERO);
-        l.touch(2, TouchPhase::Ended, c[0], c[1], Duration::from_millis(50));
         assert!(
-            !l.texts().contains(&"Plan policy agent".to_string()),
-            "folded"
+            !l.hits()
+                .iter()
+                .any(|(_, h)| matches!(h, ListHit::Fold(k) if k.starts_with("project:"))),
+            "no project fold"
         );
-        assert!(l.texts().contains(&"flankr".to_string()));
-        assert!(!l.chevrons()[0], "folded: the chevron points right");
-        assert!(l.texts().contains(&"Not on a plan".to_string()));
+        // A tap on the heading's name does nothing.
+        let (_, top) = l.ribbon().next().unwrap();
+        let y = l.viewport.y + top + 10.0;
+        assert_eq!(tap(&mut l, [40.0, y]), None);
+        assert!(l.texts().contains(&"Plan policy agent".to_string()));
     }
 
     #[test]
@@ -2968,9 +3127,14 @@ mod tests {
             "the confirmation and the waiting continue"
         );
         l.confirm_resolved(7, "sent");
+        // Resolved, the continue's line goes (plan 20261116_02, 2.2 item
+        // 1).
         assert!(
+            !l.texts()
+                .iter()
+                .any(|t| t.starts_with("Policy: continue, step 4")),
+            "{:?}",
             l.texts()
-                .contains(&"Policy: continue, step 4 \u{2014} sent".to_string())
         );
         assert!(
             !l.hits()
@@ -2985,7 +3149,9 @@ mod tests {
         }
         let t = l.texts();
         assert!(!t.iter().any(|x| x.ends_with("r0")), "{t:?}");
+        // Only the newest stop stays, as the outcome (2.2 item 2).
         assert!(t.iter().any(|x| x.ends_with("r5")));
+        assert!(!t.iter().any(|x| x.ends_with("r4")), "{t:?}");
         assert!(
             t.iter()
                 .any(|x| x.starts_with("Approval \u{b7} paired:phone")),
@@ -3347,8 +3513,13 @@ mod tests {
             "{:?}",
             l.texts()
         );
-        // A plan whose agents went quiet folds too, its questions aside:
-        // p2 asks, so its plan stays; p1's plan goes once p1 is quiet.
+        // A plan with no task whose agents went quiet, its session still
+        // allocated, goes behind the disclosure too (plan 20261116_02, 2.4
+        // item 4): p2 asks, so its plan stays; p1's plan goes once p1 is
+        // quiet.
+        let mut o = overview();
+        o.plans[0].task = false;
+        l.set_overview(Some(o), Grouping::ByPlan);
         agents[2].turn = None;
         agents[0].idle_ms = None;
         agents[0].last_activity = Some("2026-11-14T19:00:00Z".into());
@@ -3362,8 +3533,9 @@ mod tests {
     }
 
     /// The active tasks overview plan, step 5: a tap on the project
-    /// title's arrow opens its most recently active top-level agent; a
-    /// tap elsewhere on the title folds it; no agent, no arrow.
+    /// title's arrow opens its most recently active top-level agent; the
+    /// rest of the title does nothing (plan 20261116_02, 2.4 item 3); no
+    /// agent, no arrow.
     #[test]
     fn the_titles_arrow_opens_the_projects_main_agent() {
         let mut l = list();
@@ -3371,7 +3543,9 @@ mod tests {
         agents[0].last_activity = Some("2026-11-14T20:00:00Z".into());
         agents[1].last_activity = Some("2026-11-14T20:00:30Z".into());
         l.set_agents(&agents);
-        let title = rect_of(&l, &ListHit::Fold("project:/r/flankr".into()));
+        let (heading, top) = l.ribbon().next().unwrap();
+        let title = heading.items[0].rect;
+        let title = Rect::new(title.x, title.y + top + l.viewport.y, title.w, title.h);
         let arrow = l
             .hits()
             .into_iter()
@@ -3380,51 +3554,204 @@ mod tests {
         assert_eq!(arrow.1, ListHit::Agent("p2".into()), "p2 the newest");
         assert_eq!(arrow.0.w, 48.0 * 2.0, "48 pt at scale 2");
         assert_eq!(arrow.0.x + arrow.0.w, l.viewport().w, "at the right edge");
-        assert_eq!(arrow.0.x, title.x + title.w, "the fold's tap is the rest");
         assert_eq!(arrow.0.h, title.h, "its full height");
-        assert_eq!(
-            l.chevrons()[..2],
-            [true, false],
-            "the fold's, then the arrow"
-        );
-        let tap = |l: &mut PlanList, c: [f32; 2]| {
-            l.touch(8, TouchPhase::Started, c[0], c[1], Duration::ZERO);
-            l.touch(8, TouchPhase::Ended, c[0], c[1], Duration::from_millis(40))
-        };
+        assert!(!l.chevrons()[0], "the arrow's chevron, first");
         assert_eq!(
             tap(&mut l, arrow.0.center()),
             Some(ListHit::Agent("p2".into()))
         );
-        assert!(
-            l.texts().contains(&"Plan policy agent".to_string()),
-            "not folded"
-        );
         let left = [title.x + 40.0, title.y + title.h * 0.5];
-        assert_eq!(
-            tap(&mut l, left),
-            Some(ListHit::Fold("project:/r/flankr".into()))
-        );
-        assert!(
-            !l.texts().contains(&"Plan policy agent".to_string()),
-            "folded"
-        );
+        assert_eq!(tap(&mut l, left), None);
+        assert!(l.texts().contains(&"Plan policy agent".to_string()));
         // A project with no agent: no arrow.
         let mut o = overview();
         o.plans[0].agents.clear();
         o.plans[1].agents.clear();
         let mut l = list();
         l.set_overview(Some(o), Grouping::ByPlan);
-        let title = rect_of(&l, &ListHit::Fold("project:/r/flankr".into()));
         assert!(
             !l.hits()
                 .iter()
                 .any(|(r, h)| matches!(h, ListHit::Agent(_)) && r.y == title.y)
         );
-        assert!(l.chevrons()[0]);
-        assert_eq!(
-            l.chevrons().len(),
-            2,
-            "the fold's and the inactive section's"
+    }
+
+    /// A plan row of project `root` for the step 3 tests.
+    fn plan_row(path: &str, root: &str, status: &str, updated: Option<&str>) -> serde_json::Value {
+        let mut v = json!({
+            "path": format!("docs/design/{path}.md"), "title": path, "status": status,
+            "project": {"root": root, "name": root.rsplit('/').next().unwrap()},
+            "agents": []
+        });
+        if let Some(t) = updated {
+            v["updated_at"] = json!(t);
+        }
+        v
+    }
+
+    /// Plan 20261116_02, 2.3 with its 20:50 EST amendment: an In
+    /// implementation plan however old, then the newest of the rest up to
+    /// five, each hidden past three days; a pane of a plan left out is on
+    /// no plan.
+    #[test]
+    fn plans_are_shown_by_the_five_places() {
+        let mut l = list();
+        let mut rows: Vec<serde_json::Value> = [
+            ("D1", "2026-11-14T10:00:00Z"),
+            ("D2", "2026-11-13T10:00:00Z"),
+            ("D3", "2026-11-10T10:00:00Z"),
+            ("D4", "2026-11-09T10:00:00Z"),
+            ("D5", "2026-11-08T10:00:00Z"),
+            ("D6", "2026-11-07T10:00:00Z"),
+        ]
+        .iter()
+        .map(|(p, t)| plan_row(p, "/r/x", "Draft", Some(t)))
+        .collect();
+        rows.push(plan_row(
+            "IMPL",
+            "/r/x",
+            "In implementation",
+            Some("2026-10-01T00:00:00Z"),
+        ));
+        rows.push(plan_row(
+            "GONE",
+            "/r/x",
+            "Superseded (by D1)",
+            Some("2026-11-14T19:00:00Z"),
+        ));
+        rows[4]["agents"] = json!([{"pane_id": "p3", "linked_by": "pinned"}]);
+        let o: PolicyOverview = serde_json::from_value(json!({"plans": rows})).unwrap();
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let t = l.texts();
+        for shown in ["D1", "D2", "IMPL"] {
+            assert!(t.contains(&shown.to_string()), "{shown}: {t:?}");
+        }
+        for hidden in ["D3", "D4", "D5", "D6", "GONE"] {
+            assert!(!t.contains(&hidden.to_string()), "{hidden}: {t:?}");
+        }
+        // p3's plan is past the five: p3 is on no plan.
+        let rest = t.iter().position(|x| x == "Not on a plan").unwrap();
+        let p3 = t.iter().position(|x| x == "Claude p3").unwrap();
+        assert!(p3 > rest, "{t:?}");
+        check_layout(&l);
+    }
+
+    /// Plan 20261116_02, 2.2: a decision's line shows while it can cause
+    /// an action; an older ask goes once a newer decision comes; the
+    /// newest stop stays, with no Continue.
+    #[test]
+    fn policy_lines_show_only_while_actionable() {
+        let mut l = list();
+        let decide = |l: &mut PlanList, word: &str, reason: &str, serial: u64, at: u64| {
+            l.set_now(Duration::from_secs(at));
+            l.decision(
+                serde_json::from_value(json!({"pane_id": "p3", "decision": word,
+                    "reason": reason, "summary_serial": serial}))
+                .unwrap(),
+            );
+        };
+        decide(&mut l, "ask", "Which way?", 1, 1);
+        assert!(l.texts().contains(&"Policy: ask: Which way?".to_string()));
+        assert!(
+            l.hits()
+                .iter()
+                .any(|(_, h)| *h == ListHit::Continue("p3".into()))
         );
+        decide(&mut l, "stop", "Tests fail.", 2, 2);
+        let t = l.texts();
+        assert!(
+            !t.contains(&"Policy: ask: Which way?".to_string()),
+            "stale: {t:?}"
+        );
+        assert!(
+            t.contains(&"Policy: stop: Tests fail.".to_string()),
+            "the outcome"
+        );
+        assert!(
+            !l.hits()
+                .iter()
+                .any(|(_, h)| *h == ListHit::Continue("p3".into()))
+        );
+        decide(&mut l, "ask", "Again?", 3, 3);
+        let t = l.texts();
+        assert!(
+            !t.contains(&"Policy: stop: Tests fail.".to_string()),
+            "{t:?}"
+        );
+        assert!(t.contains(&"Policy: ask: Again?".to_string()));
+        check_layout(&l);
+    }
+
+    /// Plan 20261116_02, 2.4 items 1, 2 and 5: active projects first, one
+    /// dotted divider with no tap before the inactive ones, Not on a plan
+    /// last; no divider when every project is of one class.
+    #[test]
+    fn active_projects_first_then_one_dotted_divider() {
+        let mut o = overview();
+        // beta: a quiet Draft, no agent, no task: inactive.
+        o.plans
+            .push(serde_json::from_value(plan_row("BETA", "/r/beta", "Draft", None)).unwrap());
+        let mut l = list();
+        l.set_overview(Some(o.clone()), Grouping::ByPlan);
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x == k);
+        assert_eq!(l.order.iter().filter(|k| *k == "divider").count(), 1);
+        let divider = at(&l, "divider").unwrap();
+        assert!(
+            at(&l, "project:/r/flankr").unwrap() < divider,
+            "{:?}",
+            l.order
+        );
+        assert!(divider < at(&l, "project:/r/beta").unwrap());
+        assert!(at(&l, "project:/r/beta").unwrap() < at(&l, "rest").unwrap());
+        let card = l.cache.get("divider").unwrap();
+        assert!(
+            card.items
+                .iter()
+                .all(|i| i.hits.is_empty() && i.taps.is_empty())
+        );
+        assert!(!card.items[0].fills.is_empty(), "drawn");
+        check_layout(&l);
+        // Every project inactive: no divider.
+        o.plans.retain(|p| p.path.contains("BETA"));
+        l.set_overview(Some(o), Grouping::ByPlan);
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+    }
+
+    /// Plan 20261116_02, 2.4 item 4: an inactive card with an allocated
+    /// session goes behind the one disclosure; one with none is compact
+    /// and shown; an active card never goes behind it.
+    #[test]
+    fn only_inactive_cards_with_sessions_are_disclosed() {
+        let mut o = overview();
+        o.plans[0].task = false;
+        let mut l = list();
+        l.set_overview(Some(o.clone()), Grouping::ByPlan);
+        // p1 quiet: its plan inactive, its session allocated.
+        let mut agents = l.agents.clone();
+        agents[0].idle_ms = None;
+        agents[0].last_activity = Some("2026-11-14T19:00:00Z".into());
+        l.set_agents(&agents);
+        // A third plan with no session: compact, shown.
+        o.plans
+            .push(serde_json::from_value(plan_row("LONE", "/r/flankr", "Draft", None)).unwrap());
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let t = l.texts();
+        assert!(t.contains(&"LONE".to_string()), "compact, shown: {t:?}");
+        assert!(
+            !t.contains(&"Plan policy agent".to_string()),
+            "disclosed: {t:?}"
+        );
+        assert!(t.contains(&"Active plans".to_string()), "active: p2 asks");
+        let lone = l.order.iter().find(|k| k.contains("LONE")).unwrap().clone();
+        assert!(lone.ends_with(":true"), "compact: {lone}");
+        assert_eq!(
+            blocks(l.cache.get(&lone).unwrap()).len(),
+            1,
+            "its header alone"
+        );
+        assert!(t.contains(&"1 inactive".to_string()), "{t:?}");
+        open_inactive(&mut l);
+        assert!(l.texts().contains(&"Plan policy agent".to_string()));
+        check_layout(&l);
     }
 }
