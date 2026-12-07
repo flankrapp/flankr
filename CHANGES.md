@@ -5862,3 +5862,13 @@ step 3 (flankr-companion 0.8.19, flankr 0.12.6, the app 0.8.8).
   fixture.
 - **Not fixed, found in passing:** the daemon caches plans by path
   alone, so two projects with the same plan file name would collide.
+
+## 2026-12-06 22:36 EST — Active specs and subagents, step 1: the policy plugin's version
+
+Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 1
+and decision 3.5. The plan names the policy plugin's bump as 0.1.4 to
+0.1.5, but the active tasks cards plan's step 3 (flankr 0.12.6) had
+already taken 0.1.5. Step 1 takes the next patch, 0.1.6.
+`planning::reader::open_question_count` became `questions_of_text`,
+returning the questions themselves, so the overview can carry them; the
+planning plugin's own behaviour does not change.
