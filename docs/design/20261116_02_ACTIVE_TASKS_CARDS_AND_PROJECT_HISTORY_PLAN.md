@@ -266,3 +266,36 @@ behave.
    `missing_updated_at_is_oldest` becomes a test that such a plan is
    kept, and a new test shows an `In implementation` plan kept as the
    sixth newest. Decision 2.3's Done when holds with these readings.
+
+## Amendment — 2026-12-06 23:21 EST: projects fold, and quiet ones start folded at the bottom
+
+On the owner's instruction, verbatim: "the full project should be
+foldable, and older projects with no activity (after the recent fix)
+should be folded by default and pushed down the list". Step 3 had read
+"no project disclosure" as no fold on a project at all
+(`CHANGES.md`, 2026-12-06 22:31 EST).
+
+1. **Decision 2.4 item 3 and the covers line "no project disclosure"
+   (replaced).** A project heading folds and unfolds its whole project:
+   every card under it, the inactive-task disclosure included. The
+   heading's arrow to the project's main agent stays, and its tap is
+   apart from the fold's, as now.
+2. **The default.** An active project (decision 2.4 item 1, after step
+   3's rules) starts open. An inactive project starts folded. A fold the
+   owner sets by tapping is kept per project root for the app's run and
+   wins over the default. A project that becomes active is opened unless
+   the owner folded it while it was active. "Not on a plan" folds the
+   same way and starts open.
+3. **Order below the divider (adds to decision 2.4 item 2).** Inactive
+   projects are ordered by their newest activity, newest first: the
+   latest of their plans' `updated_at` and their sessions' last
+   activity. A project with neither goes last, by name. So the oldest
+   quiet projects are at the bottom. Active projects keep their order
+   above the divider.
+4. **Done when (adds to decision 2.4's).**
+   - A tap on a project heading folds and unfolds the whole project.
+   - Inactive projects start folded and active ones open.
+   - The owner's fold survives a refresh.
+   - Inactive projects are ordered newest activity first.
+
+   Each is shown by a test in the app's plan_list tests.
