@@ -194,8 +194,17 @@ impl DevicePlugin for Policy {
         match msg {
             PluginMessage::Result { result: Ok(v), .. } => {
                 if v.get("plans").is_some() && v.get("unlinked").is_some() {
-                    if let Ok(o) = serde_json::from_value(v.clone()) {
-                        self.overview = Some(o);
+                    match serde_json::from_value(v.clone()) {
+                        Ok(o) => {
+                            log::info!(
+                                "plan policy: overview, {} plan(s)",
+                                v["plans"].as_array().map_or(0, Vec::len)
+                            );
+                            self.overview = Some(o);
+                        }
+                        // Dropped, so Active tasks says to turn the
+                        // plugin on: why, never the overview's text.
+                        Err(e) => log::warn!("plan policy: overview not read: {e}"),
                     }
                 } else if let Ok(state) = serde_json::from_value::<PolicyState>(v.clone())
                     && v.get("sessions").is_some()
@@ -209,11 +218,15 @@ impl DevicePlugin for Policy {
                 log::info!("plan policy: {}", e.message);
             }
             PluginMessage::Notify { method, params } => {
+                let overview = method.contains("overview");
                 let note = PluginNotify {
                     ns: NS.to_string(),
                     method,
                     params,
                 };
+                if overview && PolicyNotice::of(&note).is_none() {
+                    log::warn!("plan policy: an overview notice not read ({})", note.method);
+                }
                 match PolicyNotice::of(&note) {
                     Some(PolicyNotice::Decision(d)) => self.take(d),
                     Some(PolicyNotice::State(s)) => self.take_state(s),
