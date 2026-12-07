@@ -5825,3 +5825,20 @@ calibration border of its decision 6, with the side rulers of its
 3. **When the phone reads it.** The app's reader reads the border only
    once libmobile moves onto libtextcode. Until then the app's reading is
    unchanged: it reads neither drawing.
+
+## 2026-12-06 20:48 EST — Active tasks cards, step 1: readings of open points
+
+Plan: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`,
+step 1 (flankr-companion 0.8.18). Where the plan left a point open, the
+rules read it as follows:
+
+- **A stop** shows, as an outcome, only while it is its pane's newest
+  decision (2.2 item 2).
+- **An ask** is actionable only while it is the pane's newest decision.
+  A continue is actionable while its confirmation is unresolved (2.2
+  item 1).
+- **`card_place`** places every inactive card, not only those in
+  inactive projects (2.4 item 4, as its Done when reads).
+- **An allocated session** is any listed pane linked to the plan, or an
+  unlinked one whose folder is under the project root. A shell never
+  counts (2.3 item 5).
