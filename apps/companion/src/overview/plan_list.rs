@@ -49,8 +49,8 @@ use flankr_companion::policy::{
     CardActivity, CardPlace, PLAN_FRESH_SECS, PlanGroup, PlanPlacement, PlanQuestion,
     PolicyAgentLink, PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
     SUBAGENT_RECENT_SECS, SpecPrompt, SubagentRow, card_place, has_allocated_session, in_project,
-    order_projects, policy_shown, project_active, shown_plans, spec_in_progress,
-    spec_prompt_recipient, subagent_rows,
+    order_projects, policy_shown, shown_plans, spec_in_progress, spec_prompt_recipient,
+    subagent_rows,
 };
 use libcontrols::{DrawContext, PopupItem, Rect};
 use libflankr_proto::common::{AgentInfo, ChildInfo, Turn};
@@ -77,6 +77,11 @@ pub const CLOSED_KEPT: Duration = Duration::from_secs(30 * 60);
 /// How long no finger has to be down before the projects are sorted
 /// again by activity (the 21:58 EST amendment, item 3).
 pub const RESORT_AFTER: Duration = Duration::from_secs(2);
+
+/// What a waiting input, an active task or an actionable policy decision
+/// adds to its project's score: one day (plan 20261116_02, the
+/// 2026-12-07 08:54 EST amendment, item 1).
+pub const PRIORITY_BOOST_SECS: f64 = 86_400.0;
 
 /// Heights and sizes, in points (2.3 item 5).
 const PROJECT_H: f32 = 30.0;
@@ -941,17 +946,21 @@ impl PlanList {
         // item 4), and whether the project is active (item 1).
         let mut placed: Vec<Placed> = Vec::new();
         let mut active: Vec<bool> = Vec::new();
-        // Each project's newest activity (the 23:21 EST amendment, item 3).
+        // Each project's score (the 2026-12-07 08:54 EST amendment, item 1).
         let mut newest: Vec<Option<f64>> = Vec::new();
         let mut spec_paths: Vec<String> = Vec::new();
         for project in &projects {
             let root = project.key();
             let mut heading = project.project.is_some();
             // Kept as last sorted while a finger was down (RESORT_AFTER).
-            newest.push(match self.newest_kept.get(root) {
+            let score = match self.newest_kept.get(root) {
                 Some(kept) if !resort => *kept,
-                _ => self.newest_activity(project, wall),
-            });
+                _ => self.project_score(project, wall),
+            };
+            newest.push(score);
+            // Active when its score is within three days of the present
+            // (the 08:54 EST amendment, item 3).
+            active.push(score.is_some_and(|t| wall - t <= PLAN_FRESH_SECS));
             let mut units: Vec<(String, CardActivity)> = Vec::new();
             for g in &project.plans {
                 if g.plan.is_none() && g.agents.is_empty() {
@@ -1017,8 +1026,6 @@ impl PlanList {
                     }
                 }
             }
-            let activities: Vec<CardActivity> = units.iter().map(|(_, a)| *a).collect();
-            active.push(project_active(&activities));
             placed.push((
                 heading,
                 units
@@ -1028,11 +1035,10 @@ impl PlanList {
             ));
         }
         // Active projects first, a dotted line, the inactive ones, then
-        // Not on a plan (2.4 items 1, 2 and 5).
+        // Not on a plan (2.4 items 1, 2 and 5). Each class by score, which
+        // orders every project by score, newest first, ties and those
+        // with none by name, none last (the 08:54 EST amendment, item 2).
         let mut order = order_projects(&projects, &active);
-        // The inactive ones by newest activity (the 23:21 EST amendment,
-        // item 3).
-        // The active ones too (the 2026-12-07 08:01 EST amendment, item 2).
         order_inactive(&mut order.order, &projects, &active, &newest);
         let all_active: Vec<bool> = active.iter().map(|a| !a).collect();
         order_inactive(&mut order.order, &projects, &all_active, &newest);
@@ -1396,8 +1402,10 @@ impl PlanList {
     /// Hides what `key` names.
     fn hide(&mut self, key: Hide) {
         match key {
+            // The indicator's line hides every input it counts.
             Hide::Event(k) => {
-                self.hidden_events.insert(k);
+                self.hidden_events
+                    .extend(k.split(KEYS_JOIN).map(str::to_string));
             }
             // An active card goes inactive; a swipe on an inactive one does
             // nothing (the 2026-12-07 08:01 EST amendment, item 3).
@@ -2618,13 +2626,17 @@ impl PlanList {
         }
     }
 
-    /// `project`'s newest activity, in seconds since 1970 (plan
-    /// 20261116_02, the 23:21 EST amendment, item 3): the latest of the
-    /// `updated_at` of the plugin's plans in its root and of its sessions'
-    /// last activity (its plans' agents and every agent whose directory
-    /// lies in its root, shells left out), and of its waiting inputs'
-    /// asked times; `None` with none.
-    fn newest_activity(&self, project: &ProjectGroup, wall: f64) -> Option<f64> {
+    /// `project`'s score, in seconds since 1970 (plan 20261116_02, the
+    /// 2026-12-07 08:54 EST amendment, item 1): the newest of its
+    /// sessions (every agent whose directory lies in its root and its
+    /// plans' agents, shells left out), the present for one working now,
+    /// else its last activity; its plans' `updated_at`; its cards'
+    /// waiting inputs at their asked times; and its cards with an active
+    /// task or an actionable policy decision at their newest event time,
+    /// else the plan's `updated_at`. The last two add
+    /// [`PRIORITY_BOOST_SECS`], except on a card whose swipe holds.
+    /// `None` with none, and for *Not on a plan*.
+    fn project_score(&self, project: &ProjectGroup, wall: f64) -> Option<f64> {
         let root = project.project.as_ref()?.root.as_str();
         let plans = self
             .overview
@@ -2644,17 +2656,41 @@ impl PlanList {
             .filter(|a| a.agent != "shell");
         let mut times: Vec<f64> = plans.collect();
         for a in sessions {
-            times.extend(age_secs(a, wall).map(|t| wall - t));
+            if agent_works(a) {
+                times.push(wall);
+            } else {
+                times.extend(age_secs(a, wall).map(|t| wall - t));
+            }
         }
-        // Waiting inputs at the time they were asked (the 2026-12-07 08:04
-        // EST amendment, item 2).
         for g in &project.plans {
+            let boost = if self.swipe_holds(g) {
+                0.0
+            } else {
+                PRIORITY_BOOST_SECS
+            };
             for (a, link) in &g.agents {
                 times.extend(
                     self.waiting_inputs(a, link.as_ref())
                         .into_iter()
-                        .filter_map(|(_, t)| t),
+                        .filter_map(|(_, t)| t.map(|t| t + boost)),
                 );
+            }
+            let Some(p) = &g.plan else {
+                continue;
+            };
+            let actionable = g
+                .agents
+                .iter()
+                .any(|(a, l)| self.policy_actionable(a, l.as_ref()));
+            if p.task || actionable {
+                let newest_event = g
+                    .agents
+                    .iter()
+                    .filter_map(|(a, _)| self.events.get(&a.pane_id))
+                    .flatten()
+                    .map(|e| e.asked)
+                    .reduce(f64::max);
+                times.extend(newest_event.or_else(|| p.updated_secs()).map(|t| t + boost));
             }
         }
         times.into_iter().reduce(f64::max)
@@ -2784,10 +2820,10 @@ impl PlanList {
     /// its text wrapped, then its buttons under the text, the section
     /// owning the whole span; and how many were left out, swiped away.
     ///
-    /// A waiting input on a `swiped` card, or asked more than three days
-    /// ago, is one dim line, "? Asking" or "? Confirm", with no buttons;
-    /// its tap opens the agent (the 2026-12-07 08:01 EST amendment, item
-    /// 4, and 08:04 EST, item 3). A question is an event row, "Asked ·
+    /// The waiting inputs on a `swiped` card, or asked more than three
+    /// days ago, are the indicator after the rows, "1 question from
+    /// Claude", with no buttons; its tap opens the agent (the 2026-12-07
+    /// 08:01 EST amendment, item 4, 08:04 EST, item 3, and 08:55 EST). A question is an event row, "Asked ·
     /// <question> · <time>" (08:04 EST, item 1).
     fn event_rows(
         &self,
@@ -2799,6 +2835,9 @@ impl PlanList {
         let s = self.s;
         let x = inner.x;
         let mut rows: Vec<RowSpec> = Vec::new();
+        // The waiting inputs drawn as the indicator, by their keys.
+        let mut dim_confirms: Vec<String> = Vec::new();
+        let mut dim_questions: Vec<String> = Vec::new();
         let mut kept: Vec<&Event> = self
             .events
             .get(&a.pane_id)
@@ -2824,15 +2863,7 @@ impl PlanList {
                 }
             };
             if waiting && self.input_dim(Some(e.asked), swiped) {
-                rows.push((
-                    None,
-                    true,
-                    String::new(),
-                    theme().dim,
-                    Vec::new(),
-                    e.key(&a.pane_id),
-                    Some(copy::TASKS_INDICATOR_CONFIRM.text),
-                ));
+                dim_confirms.push(e.key(&a.pane_id));
                 continue;
             }
             let (label, colour, buttons) = match &e.kind {
@@ -2918,7 +2949,6 @@ impl PlanList {
                 colour,
                 buttons,
                 e.key(&a.pane_id),
-                None,
             ));
         }
         // The open question, as an event with the time it was asked: it
@@ -2929,15 +2959,24 @@ impl PlanList {
             if let Some(t) = time {
                 text.push_str(&format!(" \u{b7} {t}"));
             }
-            let dim = self.input_dim(asked, swiped);
-            rows.push((
-                None,
-                true,
-                text,
-                if dim { theme().dim } else { theme().question },
-                if dim {
-                    Vec::new()
-                } else {
+            // Drawn dim, its Asked row stays, in the secondary ink with no
+            // buttons, and it is counted in the indicator (08:55 EST).
+            if self.input_dim(asked, swiped) {
+                dim_questions.push(question_key(&a.pane_id, &q));
+                rows.push((
+                    None,
+                    true,
+                    text,
+                    theme().dim,
+                    Vec::new(),
+                    question_key(&a.pane_id, &q),
+                ));
+            } else {
+                rows.push((
+                    None,
+                    true,
+                    text,
+                    theme().question,
                     vec![
                         (
                             copy::TASKS_YES.text.to_string(),
@@ -2953,17 +2992,16 @@ impl PlanList {
                                 yes: false,
                             },
                         ),
-                    ]
-                },
-                question_key(&a.pane_id, &q),
-                dim.then_some(copy::TASKS_INDICATOR_ASKING.text),
-            ));
+                    ],
+                    question_key(&a.pane_id, &q),
+                ));
+            }
         }
         let mut out = Vec::new();
         let mut hidden = 0;
         let px = DIM_PT * s;
         let (bw, bh, gap) = (BUTTON_W * s, BUTTON_H * s, BUTTON_GAP * s);
-        for (time, daemon_time, text, colour, buttons, key, indicator) in rows {
+        for (time, daemon_time, text, colour, buttons, key) in rows {
             if self.hidden_events.contains(&key) {
                 hidden += 1;
                 continue;
@@ -2994,24 +3032,6 @@ impl PlanList {
             {
                 texts.push((l, [x + lead, ty], px, colour));
                 ty += line_h(px);
-            }
-            // The dim line of a waiting input, at the card's text size,
-            // in its secondary ink; a tap opens the agent.
-            if let Some(label) = indicator {
-                let lpx = LINE_PT * s;
-                texts.push((label.to_string(), [x, ty], lpx, theme().dim));
-                ty += line_h(lpx);
-                let end = ty + 4.0 * s;
-                let rect = Rect::new(inner.panel_x, top, inner.panel_w, end - top);
-                out.push(Item {
-                    rect,
-                    texts,
-                    taps: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
-                    key: Some(Hide::Event(key)),
-                    ..Default::default()
-                });
-                y = end;
-                continue;
             }
             let mut fills = Vec::new();
             let mut hits = Vec::new();
@@ -3047,6 +3067,71 @@ impl PlanList {
                 ..Default::default()
             });
             y = end;
+        }
+        // The waiting inputs drawn as the indicator: one small line in the
+        // waiting colour, "1 question from Claude", for this agent, with
+        // no buttons; its tap opens the agent (the 2026-12-07 08:55 EST
+        // amendment). One left out by a swipe counts as hidden.
+        let mut keys: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        let agent = flankr_companion::cross::shown_name(a);
+        // A hidden question is counted once, by its Asked row.
+        for (list, one, many, counted) in [
+            (
+                dim_questions,
+                &copy::TASKS_INDICATOR_QUESTION,
+                &copy::TASKS_INDICATOR_QUESTIONS,
+                true,
+            ),
+            (
+                dim_confirms,
+                &copy::TASKS_INDICATOR_CONFIRMATION,
+                &copy::TASKS_INDICATOR_CONFIRMATIONS,
+                false,
+            ),
+        ] {
+            let (gone, shown): (Vec<String>, Vec<String>) = list
+                .into_iter()
+                .partition(|k| self.hidden_events.contains(k));
+            if !counted {
+                hidden += gone.len();
+            }
+            if shown.is_empty() {
+                continue;
+            }
+            let n = shown.len().to_string();
+            let words = if shown.len() == 1 { one } else { many };
+            lines.push(
+                words
+                    .fill(None, &[("n", n.as_str()), ("agent", agent.as_str())])
+                    .trim()
+                    .to_string(),
+            );
+            keys.extend(shown);
+        }
+        if !lines.is_empty() {
+            let top = y;
+            let mut ty = top + 4.0 * s;
+            let mut texts = Vec::new();
+            let cols = crate::agent::columns(inner.w, px);
+            for line in &lines {
+                for l in crate::agent::wrap_hard(line, cols)
+                    .into_iter()
+                    .filter(|l| !l.is_empty())
+                {
+                    texts.push((l, [x, ty], px, theme().accent));
+                    ty += line_h(px);
+                }
+            }
+            let end = ty + 4.0 * s;
+            let rect = Rect::new(inner.panel_x, top, inner.panel_w, end - top);
+            out.push(Item {
+                rect,
+                texts,
+                taps: vec![(rect, ListHit::Agent(a.pane_id.clone()))],
+                key: Some(Hide::Event(keys.join(KEYS_JOIN))),
+                ..Default::default()
+            });
         }
         (out, hidden)
     }
@@ -3205,12 +3290,15 @@ impl PlanList {
         self.since_touch += dt;
         let mut cleared = false;
         if was < RESORT_AFTER && self.since_touch >= RESORT_AFTER {
-            let order: Vec<String> = self
-                .projects(&[])
-                .iter()
-                .map(|p| p.key().to_string())
-                .collect();
-            if order != self.projects_order {
+            let projects = self.projects(&[]);
+            let order: Vec<String> = projects.iter().map(|p| p.key().to_string()).collect();
+            // Or if a score kept while the finger was down moved: it
+            // sets the divider (the 2026-12-07 08:54 EST amendment).
+            let wall = self.wall();
+            let moved = projects.iter().any(|p| {
+                self.newest_kept.get(p.key()).copied().flatten() != self.project_score(p, wall)
+            });
+            if order != self.projects_order || moved {
                 self.rebuild();
                 cleared = true;
             }
@@ -3361,8 +3449,7 @@ impl PlanList {
 
 /// An event row before it is placed: its time, whether the daemon gave
 /// it, its text and colour, and its buttons.
-/// And the identity a swipe hides it by, and, for a waiting input drawn
-/// dim, its one line ("? Asking", "? Confirm").
+/// And the identity a swipe hides it by.
 type RowSpec = (
     Option<String>,
     bool,
@@ -3370,8 +3457,11 @@ type RowSpec = (
     [f32; 4],
     Vec<(String, ListHit)>,
     String,
-    Option<&'static str>,
 );
+
+/// Joins the keys of the waiting inputs one indicator line counts, in
+/// its [`Hide::Event`].
+const KEYS_JOIN: &str = "\u{1f}";
 
 /// A project's cards as placed (plan 20261116_02, 2.4): whether it has a
 /// heading (its own, or *Not on a plan*'s), and each card's key and
@@ -4826,8 +4916,9 @@ mod tests {
         rows[4]["agents"] = json!([{"pane_id": "p3", "linked_by": "pinned"}]);
         let o: PolicyOverview = serde_json::from_value(json!({"plans": rows})).unwrap();
         l.set_overview(Some(o), Grouping::ByPlan);
-        // Inactive: folded until tapped (the 23:21 EST amendment).
-        fold_project(&mut l, "/r/x");
+        // Active, D1 updated today: open (the 2026-12-07 08:54 EST
+        // amendment, item 3).
+        assert!(project_shown_open(&l, "/r/x"), "{:?}", l.order);
         let t = l.texts();
         for shown in ["D1", "D2", "IMPL"] {
             assert!(t.contains(&shown.to_string()), "{shown}: {t:?}");
@@ -4982,11 +5073,24 @@ mod tests {
     /// `list` with p1 quiet and its plan no task: flankr is active (p2
     /// asks) with one card behind **1 inactive**; and a quiet project
     /// beta, a Draft with no session.
+    /// BETA's `updated_at`: three and a third days before the wall, so
+    /// beta is inactive, and active with a task's day (the 2026-12-07
+    /// 08:54 EST amendment, item 1). In implementation, so it is shown
+    /// however old.
+    const BETA_UPDATED: &str = "2026-11-11T12:00:00Z";
+
     fn two_projects() -> (PlanList, PolicyOverview) {
         let mut o = overview();
         o.plans[0].task = false;
-        o.plans
-            .push(serde_json::from_value(plan_row("BETA", "/r/beta", "Draft", None)).unwrap());
+        o.plans.push(
+            serde_json::from_value(plan_row(
+                "BETA",
+                "/r/beta",
+                "In implementation",
+                Some(BETA_UPDATED),
+            ))
+            .unwrap(),
+        );
         let mut l = list();
         l.set_overview(Some(o.clone()), Grouping::ByPlan);
         let mut agents = l.agents.clone();
@@ -5079,15 +5183,22 @@ mod tests {
             .unwrap();
         o.plans[beta].task = true;
         l.set_overview(Some(o.clone()), Grouping::ByPlan);
+        // Scores are kept while a finger was down (the 08:54 EST
+        // amendment, item 2).
+        l.tick(RESORT_AFTER);
         assert!(project_shown_open(&l, "/r/beta"), "{:?}", l.order);
         // Folded by the owner while active, it stays folded through going
         // quiet and becoming active again.
         fold_project(&mut l, "/r/beta");
         o.plans[beta].task = false;
         l.set_overview(Some(o.clone()), Grouping::ByPlan);
+        // Scores are kept while a finger was down (the 08:54 EST
+        // amendment, item 2).
+        l.tick(RESORT_AFTER);
         assert!(!project_shown_open(&l, "/r/beta"));
         o.plans[beta].task = true;
         l.set_overview(Some(o), Grouping::ByPlan);
+        l.tick(RESORT_AFTER);
         assert!(!project_shown_open(&l, "/r/beta"), "{:?}", l.order);
         check_layout(&l);
     }
@@ -5131,16 +5242,23 @@ mod tests {
         let mut o = overview();
         let mut row = |name: &str, updated: Option<&str>| {
             o.plans.push(
-                serde_json::from_value(plan_row(name, &format!("/r/{name}"), "Draft", updated))
-                    .unwrap(),
+                serde_json::from_value(plan_row(
+                    name,
+                    &format!("/r/{name}"),
+                    "In implementation",
+                    updated,
+                ))
+                .unwrap(),
             );
         };
+        // All more than three days before the wall: inactive (the
+        // 2026-12-07 08:54 EST amendment, item 3).
         row("zed", None);
-        row("old", Some("2026-11-12T10:00:00Z"));
-        row("new", Some("2026-11-14T10:00:00Z"));
+        row("old", Some("2026-11-02T10:00:00Z"));
+        row("new", Some("2026-11-04T10:00:00Z"));
         row("ash", None);
         // mid's plan is older than old's, but its session moved after.
-        row("mid", Some("2026-11-12T09:00:00Z"));
+        row("mid", Some("2026-11-02T09:00:00Z"));
         let mid = o.plans.len() - 1;
         o.plans[mid].agents =
             serde_json::from_value(json!([{"pane_id": "m1", "linked_by": "pinned"}])).unwrap();
@@ -5148,7 +5266,7 @@ mod tests {
         let mut agents = l.agents.clone();
         agents.push(agent(
             "m1",
-            json!({"last_activity": "2026-11-13T00:00:00Z"}),
+            json!({"last_activity": "2026-11-03T00:00:00Z"}),
         ));
         l.set_agents(&agents);
         l.set_overview(Some(o), Grouping::ByPlan);
@@ -5668,6 +5786,10 @@ mod tests {
         let mut agents = l.agents.clone();
         agents.retain(|a| a.pane_id == "p4");
         l.set_agents(&agents);
+        // With no agent and no time, flankr is inactive and folded (the
+        // 2026-12-07 08:54 EST amendment, item 3): opened by a tap.
+        assert!(!project_shown_open(&l, "/r/flankr"));
+        fold_project(&mut l, "/r/flankr");
         l.change_tapped(A);
         l.change_chosen("p:propose-answers");
         l.rendered(Ok(&json!({"text": "Please.", "chars": 7})));
@@ -5739,8 +5861,9 @@ mod tests {
     }
 
     /// `list` with a second project, old, whose only activity is q1's
-    /// question asked at `ts` on an In implementation plan.
-    fn with_old_question(ts: &str) -> PlanList {
+    /// question asked at `ts` on an In implementation plan, q1 last active
+    /// at `last`.
+    fn with_old_question(ts: &str, last: &str) -> PlanList {
         let mut l = list();
         let mut o = overview();
         o.plans.push(linked_row(
@@ -5751,38 +5874,51 @@ mod tests {
             "q1",
         ));
         let mut agents = l.agents.clone();
-        agents.push(asking("q1", "Ship it?", ts, Some(ts)));
+        agents.push(asking("q1", "Ship it?", last, Some(ts)));
         l.set_agents(&agents);
         l.set_overview(Some(o), Grouping::ByPlan);
         l
     }
 
-    /// The 08:04 EST amendment, items 2 and 3, and its Done when: a project
-    /// whose only activity is a week-old question is active, sorts after
-    /// the active project with recent activity, still above any divider,
-    /// and its card shows the question's row and the dim line, with no
-    /// buttons; the dim line's tap opens the agent.
+    /// The 2026-12-07 08:54 EST amendment's Done when (replacing the 08:04
+    /// EST amendment's): a project whose only activity is a week-old
+    /// question, its agent last active five days ago, is inactive, below
+    /// the divider and folded; opened, its card shows the question's row
+    /// and the indicator (08:55 EST) with no buttons and no badge, and the
+    /// indicator's tap opens the agent.
     #[test]
-    fn a_week_old_question_is_active_last_and_a_dim_line() {
-        let mut l = with_old_question("2026-11-07T20:00:00Z");
+    fn a_week_old_question_is_inactive_folded_and_a_dim_line() {
+        let mut l = with_old_question("2026-11-07T20:00:00Z", "2026-11-09T20:01:00Z");
         let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x == k);
         let flankr = at(&l, "project:/r/flankr:true").unwrap();
-        let old = at(&l, "project:/r/old:true").expect("active, open");
-        assert!(flankr < old, "{:?}", l.order);
-        assert_eq!(at(&l, "divider"), None, "both active");
+        let divider = at(&l, "divider").expect("a divider");
+        let old = at(&l, "project:/r/old:false").expect("inactive, folded");
+        assert!(flankr < divider && divider < old, "{:?}", l.order);
+        assert!(!l.texts().contains(&"OLDQ".to_string()), "folded");
+        fold_project(&mut l, "/r/old");
         let t = l.texts();
         assert!(
             t.contains(&"Asked \u{b7} Ship it? \u{b7} 20:00".to_string()),
             "{t:?}"
         );
-        assert!(t.contains(&"? Asking".to_string()), "{t:?}");
+        assert!(
+            t.contains(&"1 question from Claude q1".to_string()),
+            "{t:?}"
+        );
         assert!(
             !l.hits()
                 .iter()
                 .any(|(_, h)| matches!(h, ListHit::Answer { pane_id, .. } if pane_id == "q1"))
         );
-        // No badge for it on its card.
+        // The indicator: small, in the waiting colour.
         let (card, _) = card_with(&l, "OLDQ");
+        let line = blocks(card)
+            .into_iter()
+            .flat_map(|b| b.texts.iter())
+            .find(|t| t.0 == "1 question from Claude q1")
+            .unwrap();
+        assert_eq!((line.2, line.3), (DIM_PT * 2.0, theme().accent));
+        // No badge for it on its card.
         let header = blocks(card)[0];
         assert!(!header.texts.iter().any(|t| t.0 == "1" && t.3 == theme().bg));
         let r = l
@@ -5796,12 +5932,163 @@ mod tests {
         check_layout(&l);
     }
 
+    /// The 08:54 EST amendment's Done when: a project with an agent
+    /// working now, linked to no plan, sorts first and is active, above
+    /// one whose agent produced a second ago.
+    #[test]
+    fn a_project_with_an_agent_working_now_sorts_first() {
+        let mut l = list();
+        let mut o = overview();
+        o.plans.push(
+            serde_json::from_value(plan_row(
+                "BUSY",
+                "/r/busy",
+                "In implementation",
+                Some("2026-10-01T00:00:00Z"),
+            ))
+            .unwrap(),
+        );
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x.starts_with(k));
+        assert!(
+            at(&l, "project:/r/busy:false").is_some_and(|b| at(&l, "divider") < Some(b)),
+            "quiet: inactive, {:?}",
+            l.order
+        );
+        let mut agents = l.agents.clone();
+        agents.push(agent(
+            "b1",
+            json!({"cwd": "/r/busy/src", "working": true,
+                   "last_activity": "2026-11-01T00:00:00Z"}),
+        ));
+        l.set_agents(&agents);
+        l.tick(RESORT_AFTER);
+        let busy = at(&l, "project:/r/busy:true").expect("active, open");
+        let flankr = at(&l, "project:/r/flankr:").unwrap();
+        assert!(busy < flankr, "{:?}", l.order);
+        assert_eq!(busy, 0, "{:?}", l.order);
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+        check_layout(&l);
+    }
+
+    /// The 08:54 EST amendment's Done when: a question asked yesterday
+    /// puts its project above one whose agent was last active an hour
+    /// ago.
+    #[test]
+    fn a_question_asked_yesterday_beats_an_agent_an_hour_ago() {
+        let mut l = list();
+        let o = PolicyOverview {
+            plans: vec![
+                serde_json::from_value(plan_row(
+                    "HOUR",
+                    "/r/hour",
+                    "In implementation",
+                    Some("2026-10-01T00:00:00Z"),
+                ))
+                .unwrap(),
+                linked_row(
+                    "YEST",
+                    "/r/yest",
+                    "In implementation",
+                    "2026-10-01T00:00:00Z",
+                    "y1",
+                ),
+            ],
+            ..overview()
+        };
+        let mut agents = l.agents.clone();
+        agents.push(agent(
+            "h1",
+            json!({"cwd": "/r/hour", "last_activity": "2026-11-14T19:01:00Z"}),
+        ));
+        // Twenty hours before the wall: with its day, four hours ahead.
+        agents.push(asking(
+            "y1",
+            "Merge?",
+            "2026-11-14T00:01:00Z",
+            Some("2026-11-14T00:01:00Z"),
+        ));
+        l.set_agents(&agents);
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let at = |k: &str| l.order.iter().position(|x| x.starts_with(k)).unwrap();
+        assert!(
+            at("project:/r/yest:true") < at("project:/r/hour:true"),
+            "{:?}",
+            l.order
+        );
+        assert_eq!(l.order.iter().position(|x| x == "divider"), None);
+        check_layout(&l);
+    }
+
+    /// The 08:54 EST amendment's Done when: a swiped card's question loses
+    /// its day, and gets it back when the swipe ends. q1's question,
+    /// three and a half days old, keeps old active with its day; swiped,
+    /// old goes below the divider; a change of its task's state ends the
+    /// swipe and brings it back above.
+    #[test]
+    fn a_swiped_cards_question_loses_its_day_until_the_swipe_ends() {
+        let mut l = with_old_question("2026-11-11T08:00:00Z", "2026-11-11T08:00:00Z");
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x.starts_with(k));
+        assert!(at(&l, "project:/r/old:true").is_some(), "{:?}", l.order);
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+        l.hide(Hide::Task("docs/design/OLDQ.md".into()));
+        assert!(!l.swiped.is_empty());
+        l.rebuild();
+        let divider = at(&l, "divider").expect("a divider now");
+        let old = at(&l, "project:/r/old:").unwrap();
+        assert!(divider < old, "{:?}", l.order);
+        check_layout(&l);
+        // Its task's state changes: the swipe ends, the day comes back.
+        let mut o = l.overview.clone().unwrap();
+        let i = o
+            .plans
+            .iter()
+            .position(|p| p.path.contains("OLDQ"))
+            .unwrap();
+        o.plans[i].armed = !o.plans[i].armed;
+        l.set_overview(Some(o), Grouping::ByPlan);
+        l.tick(RESORT_AFTER);
+        assert!(l.swiped.is_empty());
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+        assert!(at(&l, "project:/r/old:").is_some());
+        check_layout(&l);
+    }
+
+    /// The 08:54 EST amendment's Done when: projects with the same score
+    /// are ordered by name.
+    #[test]
+    fn projects_with_the_same_score_are_ordered_by_name() {
+        let mut l = list();
+        let row = |name: &str| {
+            serde_json::from_value::<PolicyPlanGroup>(plan_row(
+                name,
+                &format!("/r/{name}"),
+                "Draft",
+                Some("2026-11-14T10:00:00Z"),
+            ))
+            .unwrap()
+        };
+        let o = PolicyOverview {
+            plans: vec![row("gamma"), row("alpha"), row("beta")],
+            ..overview()
+        };
+        l.set_overview(Some(o), Grouping::ByPlan);
+        let at = |k: &str| l.order.iter().position(|x| x.starts_with(k)).unwrap();
+        let (alpha, beta, gamma) = (
+            at("project:/r/alpha:"),
+            at("project:/r/beta:"),
+            at("project:/r/gamma:"),
+        );
+        assert!(alpha < beta && beta < gamma, "{:?}", l.order);
+        assert!(gamma < at("rest:"), "{:?}", l.order);
+    }
+
     /// The 08:04 EST amendment, item 3: a question asked within three days
     /// is drawn in full, with its buttons.
     #[test]
     fn a_question_within_three_days_is_drawn_in_full() {
-        let l = with_old_question("2026-11-12T20:00:00Z");
-        assert!(!l.texts().contains(&"? Asking".to_string()));
+        let l = with_old_question("2026-11-12T20:00:00Z", "2026-11-12T20:00:00Z");
+        assert!(!l.texts().contains(&"1 question from Claude q1".to_string()));
         for yes in [true, false] {
             assert!(l.hits().iter().any(|(_, h)| *h
                 == ListHit::Answer {
@@ -5845,10 +6132,11 @@ mod tests {
 
     /// The 08:01 EST amendment, item 3, with 08:04 EST's item 3, and the
     /// Done when: a swiped active card goes inactive and stays listed;
-    /// its project, with no other active card, moves below the divider;
-    /// its waiting question is the dim line; a swipe on it again does
+    /// its waiting question is the indicator; a swipe on it again does
     /// nothing; and a new event, or its agent's activity after the swipe,
-    /// makes it active again.
+    /// makes it active again. Its project stays active and open: its
+    /// agent and plan moved within three days (the 2026-12-07 08:54 EST
+    /// amendment, item 3).
     #[test]
     fn a_swiped_card_goes_inactive_until_something_new() {
         let mut l = list();
@@ -5876,13 +6164,12 @@ mod tests {
         let r = rect_of(&l, &ListHit::Agent("s1".into()));
         let start = [r.x + 30.0, r.y + 10.0];
         assert_eq!(drag(&mut l, 1, start, [start[0] + 400.0, start[1]]), None);
-        let divider = at(&l, "divider").expect("a divider now");
-        let solo = at(&l, "project:/r/solo:false").expect("inactive, folded");
-        assert!(divider < solo, "{:?}", l.order);
+        assert!(!l.swiped.is_empty());
+        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
+        assert!(at(&l, "project:/r/solo:true").is_some(), "{:?}", l.order);
         assert_eq!(l.hidden(), 0, "not hidden");
         check_layout(&l);
-        // Listed: behind its disclosure, its question the dim line.
-        fold_project(&mut l, "/r/solo");
+        // Listed: behind its disclosure, its question the indicator.
         assert!(
             l.texts().contains(&"1 inactive".to_string()),
             "{:?}",
@@ -5891,7 +6178,10 @@ mod tests {
         open_inactive(&mut l);
         let t = l.texts();
         assert!(t.contains(&"SOLO".to_string()), "{t:?}");
-        assert!(t.contains(&"? Asking".to_string()), "{t:?}");
+        assert!(
+            t.contains(&"1 question from Claude s1".to_string()),
+            "{t:?}"
+        );
         assert!(
             !l.hits()
                 .iter()
@@ -5917,12 +6207,11 @@ mod tests {
         let r = rect_of(&l, &ListHit::Agent("s1".into()));
         let start = [r.x + 30.0, r.y + 10.0];
         drag(&mut l, 2, start, [start[0] + 400.0, start[1]]);
-        // Below the divider again; open, as the owner left it.
-        let solo = at(&l, "project:/r/solo:true").unwrap();
-        assert!(at(&l, "divider").is_some_and(|d| d < solo), "{:?}", l.order);
+        assert!(!l.swiped.is_empty());
+        assert!(l.texts().contains(&"1 inactive".to_string()));
         l.confirm_opened("s1", 50, "git push", "paired:phone", None);
-        assert_eq!(at(&l, "divider"), None, "{:?}", l.order);
         assert!(l.swiped.is_empty());
+        assert!(!l.texts().contains(&"1 inactive".to_string()));
         check_layout(&l);
     }
 }

@@ -1097,10 +1097,35 @@ than three days ago, one dim line.
 
 - text: Asked
 
-# [Copy] tasks_indicator_asking
+On a swiped card, or asked more than three days ago, the waiting inputs
+are one small line per agent in the waiting colour, "1 question from
+Claude" (the 2026-12-07 08:55 EST amendment). `agent` is the agent's
+shown name: its name, else its kind.
 
-- text: ? Asking
+# [Copy] tasks_indicator_question
 
-# [Copy] tasks_indicator_confirm
+- [#] n: how many questions wait (one)
+- [abc] agent: the agent's shown name
+- text: |
+    {{ [#] n }} question from {{ [abc] agent }}
 
-- text: ? Confirm
+# [Copy] tasks_indicator_questions
+
+- [#] n: how many questions wait (more than one)
+- [abc] agent: the agent's shown name
+- text: |
+    {{ [#] n }} questions from {{ [abc] agent }}
+
+# [Copy] tasks_indicator_confirmation
+
+- [#] n: how many confirmations or policy asks wait (one)
+- [abc] agent: the agent's shown name
+- text: |
+    {{ [#] n }} confirmation from {{ [abc] agent }}
+
+# [Copy] tasks_indicator_confirmations
+
+- [#] n: how many confirmations or policy asks wait (more than one)
+- [abc] agent: the agent's shown name
+- text: |
+    {{ [#] n }} confirmations from {{ [abc] agent }}

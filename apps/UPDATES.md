@@ -622,3 +622,15 @@ These changes came before the app had version numbers.
 - Swiping a card away no longer hides it: it becomes inactive, folding
   below the dotted line if its project has nothing else going on, and
   comes back when something new happens on it.
+
+## 0.8.14 — 2026-12-07
+
+**Changed**
+- Active tasks orders projects by one score: their most recent activity,
+  with an agent working in the project's folder counting as now, linked
+  to a plan or not. A waiting question, an approval or a task being
+  built counts as a day fresher, except on a card you swiped. Projects
+  whose score is more than three days old go below the dotted line,
+  folded.
+- An old waiting question or approval now reads "1 question from
+  Claude" in small amber text, instead of "? Asking" or "? Confirm".
