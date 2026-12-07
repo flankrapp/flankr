@@ -5981,3 +5981,22 @@ Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 5
   `prompts.list` and `prompts.render` answers. The lib.rs glue has no
   automated test (whole-app runs need a GPU) and is not yet tried on a
   device.
+
+## 2026-12-07 02:14 EST — the active tasks and active specs work on this branch without its tags
+
+Plans: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`
+(steps 1 to 3 and its later amendments' work) and
+`docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md` (steps 1 to
+5). Their commits on this branch are applied from the commits that first
+released them on another branch. The tags of those releases
+(`flankr-app-v0.8.6` to `flankr-app-v0.8.11`, `v0.12.6`, `v0.12.7`,
+`flankr-companion-v0.8.18` to `flankr-companion-v0.8.20` and
+`flankr-audio-v0.5.0` to `flankr-audio-v0.5.2`) name those first commits
+and are not moved (Rule 5.1), so the commits here carry no tags; the
+owner chose to leave them so, as for flankr-companion 0.8.17. Each holds
+the same version and the same `VERSIONS.md` or `apps/UPDATES.md` entry.
+
+The app's 0.8.3 to 0.8.5 are not on this branch, so `apps/UPDATES.md`
+goes from 0.8.2 to 0.8.6. The companion app moves to libmorph 0.13.2
+and libmorph-build 0.5.8 with flankr-audio 0.5.2, turning on the same
+libmorph features as before.
