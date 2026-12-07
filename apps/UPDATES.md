@@ -599,3 +599,11 @@ These changes came before the app had version numbers.
   message, with Send and Cancel. Send messages the plan's agent and
   notes when it was sent; Cancel sends nothing. The message asks the
   agent to propose a change, not to edit the plan.
+
+## 0.8.12 — 2026-12-07
+
+**Fixed**
+- An agent working in a worktree is named with the worktree's folder,
+  such as "claude · flankr-desktop", under its project. Before, every
+  worktree showed the repository's name, and an agent that moved into a
+  worktree after starting showed none.

@@ -2530,15 +2530,7 @@ impl PlanList {
         let x = inner.x + KIND_W * s;
         let text_w = inner.w - KIND_W * s;
         let mut name = a.name.clone().unwrap_or_else(|| a.agent.clone());
-        let branch = link
-            .and_then(|l| l.worktree.as_ref())
-            .and_then(|wt| wt.branch.clone().or(wt.label.clone()))
-            .or_else(|| {
-                a.worktree
-                    .as_ref()
-                    .and_then(|wt| wt.branch.clone().or(wt.label.clone()))
-            });
-        if let Some(b) = branch {
+        if let Some(b) = worktree_shown(a, link) {
             name = format!("{name} \u{b7} {b}");
         }
         let mut ty = y;
@@ -3298,17 +3290,33 @@ pub fn header_line(
     parts.join(" \u{b7} ")
 }
 
-/// An agent as a plan row names it: its kind and its worktree's label
-/// or branch, "claude · w7".
-fn agent_label(a: &AgentInfo, link: Option<&PolicyAgentLink>) -> String {
-    let tree = link
-        .and_then(|l| l.worktree.as_ref())
-        .and_then(|wt| wt.label.clone().or(wt.branch.clone()))
+/// The name an agent's worktree is shown by: its folder's name, which
+/// tells worktrees apart where herdr labels each with the repository's
+/// name; else its branch, else herdr's label.
+fn worktree_name(path: &str, branch: Option<&String>, label: Option<&String>) -> Option<String> {
+    let folder = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    (!folder.is_empty())
+        .then(|| folder.to_string())
+        .or_else(|| branch.cloned())
+        .or_else(|| label.cloned())
+}
+
+/// The worktree `a` is on, by [`worktree_name`]: the policy link's, else
+/// the agent's own.
+fn worktree_shown(a: &AgentInfo, link: Option<&PolicyAgentLink>) -> Option<String> {
+    link.and_then(|l| l.worktree.as_ref())
+        .and_then(|wt| worktree_name(&wt.path, wt.branch.as_ref(), wt.label.as_ref()))
         .or_else(|| {
             a.worktree
                 .as_ref()
-                .and_then(|wt| wt.label.clone().or(wt.branch.clone()))
-        });
+                .and_then(|wt| worktree_name(&wt.path, wt.branch.as_ref(), wt.label.as_ref()))
+        })
+}
+
+/// An agent as a plan row names it: its kind and its worktree's label
+/// or branch, "claude · w7".
+fn agent_label(a: &AgentInfo, link: Option<&PolicyAgentLink>) -> String {
+    let tree = worktree_shown(a, link);
     let kind = a.agent.to_lowercase();
     match tree {
         Some(t) => format!("{kind} \u{b7} {t}"),
@@ -3891,7 +3899,7 @@ mod tests {
         // The policy's continue waits on no confirmation the app knows:
         // no line (plan 20261116_02, 2.2 item 1).
         assert!(
-            t.contains(&"step 3 of 9 \u{b7} claude \u{b7} plan/20261112_02".to_string()),
+            t.contains(&"step 3 of 9 \u{b7} claude \u{b7} w".to_string()),
             "{t:?}"
         );
         assert!(
@@ -3934,7 +3942,7 @@ mod tests {
         l.confirm_opened("p1", 7, "continue", "plugin:policy", None);
         assert!(
             l.texts().contains(
-                &"step 3 of 9 \u{b7} claude \u{b7} plan/20261112_02 \u{b7} policy: continue 21:30"
+                &"step 3 of 9 \u{b7} claude \u{b7} w \u{b7} policy: continue 21:30"
                     .to_string()
             ),
             "{:?}",
@@ -4643,6 +4651,24 @@ mod tests {
     /// Plan 20261116_02, 2.4 items 1, 2 and 5: active projects first, one
     /// dotted divider with no tap before the inactive ones, Not on a plan
     /// last; no divider when every project is of one class.
+    #[test]
+    fn a_worktree_is_named_by_its_folder() {
+        let b = Some("worktree-flankr-desktop".to_string());
+        let l = Some("flankr".to_string());
+        assert_eq!(
+            worktree_name(
+                "/src/flankr/.claude/worktrees/flankr-desktop/",
+                b.as_ref(),
+                l.as_ref()
+            )
+            .as_deref(),
+            Some("flankr-desktop")
+        );
+        assert_eq!(worktree_name("", b.as_ref(), l.as_ref()), b);
+        assert_eq!(worktree_name("", None, l.as_ref()), l);
+        assert_eq!(worktree_name("", None, None), None);
+    }
+
     #[test]
     fn active_projects_first_then_one_dotted_divider() {
         let mut o = overview();
