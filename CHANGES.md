@@ -5953,3 +5953,31 @@ Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 4
   is `companion`.
 - **Not tested:** lib.rs's handling of the two new hits, and opening a
   subagent on a device.
+
+## 2026-12-07 00:03 EST — Active specs and subagents, step 5: readings and departures
+
+Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 5
+(the app 0.8.11).
+
+- **The note** reuses the choice card's Other path (`StartTextPrompt`,
+  then the message card headed by the chip), since the plan questions
+  plan's answer mode does not exist in the app yet. Whether it opens on
+  the overview with no agent view open needs a device check.
+- **Prompts are fetched** once per spec card when first laid out, and
+  again on a pull-to-refresh, not on every overview notice.
+- **One change at a time:** a new Change… tap replaces an open one.
+  While `prompts.render` is pending, the section shows Cancel only.
+- **Item 6 against item 7:** item 7 closes the section on Send, so a
+  refusal from `agents.send` shows where message refusals already show,
+  not in the closed section.
+- **The recipient** is fixed when the render is asked.
+- **Copy:** `tasks_change_send` was added for the Send label, beyond the
+  step's list. The chip's slot is `plan`, since the copy format reserves
+  `title`.
+- **The menu's separator** shows only when both kinds of prompt exist.
+  A prompt with an unknown scope is not offered; an empty scope counts
+  as `plan`.
+- **"Fake daemon"** in the Done when is met by plan_list tests fed
+  `prompts.list` and `prompts.render` answers. The lib.rs glue has no
+  automated test (whole-app runs need a GPU) and is not yet tried on a
+  device.
