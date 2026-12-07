@@ -6053,3 +6053,14 @@ its 2026-12-07 08:54 and 08:55 EST amendments (the app 0.8.14). The
 - **Listing is unchanged:** a project is listed only through its shown
   plans, so one whose plans are all stale Drafts is not listed, even
   with an agent working in its folder.
+
+## 2026-12-07 14:47 EST — later active tasks work on this branch without its tags
+
+Plan: `docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`
+(its 08:01, 08:04, 08:54 and 08:55 EST amendments and their work). As
+in the entry of 2026-12-07 02:14 EST, these commits are applied from the
+commits that first released them on another branch, whose tags
+(`libherdr-v0.3.3`, `v0.12.8` and `flankr-app-v0.8.12` to
+`flankr-app-v0.8.14`) are not moved, so the commits here carry no tags,
+with the same versions and the same `VERSIONS.md`, `UPDATES.md` and
+`apps/UPDATES.md` entries.
