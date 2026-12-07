@@ -5872,3 +5872,24 @@ already taken 0.1.5. Step 1 takes the next patch, 0.1.6.
 `planning::reader::open_question_count` became `questions_of_text`,
 returning the questions themselves, so the overview can carry them; the
 planning plugin's own behaviour does not change.
+
+## 2026-12-06 22:52 EST — Active specs and subagents, step 2: readings and one departure
+
+Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 2
+(flankr 0.12.7, planning plugin 0.1.4). The plan named the daemon's
+current version as 0.12.5; it was 0.12.6, so this is 0.12.7.
+
+- **Departure, the tail's full stop.** `validate_message` drops a final
+  `.`, so the agent receives `SPEC_PROMPT_TAIL` without its last full
+  stop. Step 2's "accepted unchanged" is read as: the app sends the text
+  unchanged, `validate_message` accepts it, and that full stop is the
+  only change. The test asserts exactly that. To raise with the owner.
+- **Readings where the plan is silent:**
+  - question placeholders in a `plan` template are a load error;
+  - a template's whitespace is folded to one line before the tail;
+  - `{question_lead}` drops a closing `.`, `,` or `:`;
+  - a note over 1000 characters is cut at a word with `…`, not refused;
+  - `statuses = []` is a load error;
+  - with no front-matter date or title, `{plan_date}` is the file
+    name's date and `{plan_title}` the file's name;
+  - each bad entry is warned about once per daemon run.
