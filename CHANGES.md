@@ -5893,3 +5893,10 @@ current version as 0.12.5; it was 0.12.6, so this is 0.12.7.
   - with no front-matter date or title, `{plan_date}` is the file
     name's date and `{plan_title}` the file's name;
   - each bad entry is warned about once per daemon run.
+
+## 2026-12-06 22:44 EST — Correction: the time of the previous entry
+
+The entry headed "2026-12-06 22:52 EST — Active specs and subagents,
+step 2: readings and one departure" was written at 22:44 EST by the
+system clock; its heading's time was typed by hand and is wrong. Its
+content stands.
