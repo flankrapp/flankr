@@ -206,3 +206,24 @@ project state on a device or the scripted renderer. Record the run under
 **Done when:** the evidence shows no card/section/input overlap, the bottom
 controls remain clear, active projects are above the dotted line, and the
 inactive-task disclosure contains only inactive tasks with allocated sessions.
+
+## Amendment — 2026-12-06 20:43 EST: approved, to be built on the desktop line
+
+The owner approved this plan, verbatim: "build it here, keep the commits
+separate like we do with everything else, so they can cherry-pick easily".
+The owner's earlier words, on the Mac test build's overlapping rows: "plan_list
+should use the same ribbon of cards approach, so each element gets a
+certain amount of vertical height".
+
+1. It is built on the desktop line. Each step's work is in commits of one
+   package each (the daemon, flankr-companion, the app), and documents in
+   their own, so each can be cherry-picked onto main without the desktop
+   work.
+2. The ribbon is the session log's (`apps/companion/src/agent.rs`, the
+   ribbon of the session outline plan's 23:54 EDT amendment), as decision
+   2.1 says. Each card is laid out once, at its own height, and cached.
+   Its top is the sum of the heights above it. Nothing is placed by a
+   fixed offset from a row above it. The app's 0.8.6 fix of the rows'
+   placement (`place` in `plan_list.rs`) is replaced by this.
+3. Nothing else in the plan changes. Its status becomes
+   `In implementation` in the commit that starts step 1.
