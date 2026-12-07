@@ -21,6 +21,9 @@ pub struct AgentRef {
     /// The workspace label, else the cwd's basename.
     pub project: Option<String>,
     pub cwd: Option<String>,
+    /// The foreground process's working directory, as herdr reports it:
+    /// a worktree the agent moved into after starting in the repository.
+    pub foreground_cwd: Option<String>,
     pub workspace_id: Option<String>,
     pub tab_id: Option<String>,
     /// The tab's label as the user typed it (`17-hr`, `-mb`).
@@ -61,6 +64,7 @@ pub fn agents(snapshot: &serde_json::Value) -> Vec<AgentRef> {
             agent: agent_name_of(pane).unwrap_or_else(|| "shell".to_string()),
             project: project_for(pane, &labels),
             cwd: text("cwd"),
+            foreground_cwd: text("foreground_cwd"),
             workspace_label: text("workspace_id").and_then(|ws| labels.get(&ws).cloned()),
             workspace_number: text("workspace_id").and_then(|ws| numbers.get(&ws).copied()),
             workspace_id: text("workspace_id"),

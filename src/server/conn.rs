@@ -1120,8 +1120,13 @@ async fn call(
                         .workspace_id
                         .as_ref()
                         .and_then(|ws| trees.get(ws))
-                        .zip(a.cwd.as_deref())
-                        .and_then(|(list, cwd)| super::worktrees::worktree_of(list, cwd));
+                        .and_then(|list| {
+                            super::worktrees::worktree_of_pane(
+                                list,
+                                a.foreground_cwd.as_deref(),
+                                a.cwd.as_deref(),
+                            )
+                        });
                     common::AgentInfo {
                         session: listed.session,
                         turn: listed.turn,
@@ -2181,6 +2186,7 @@ mod tests {
         use std::time::Duration;
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let pane = |status| agents::AgentRef {
+            foreground_cwd: None,
             pane_id: "w1:p1".into(),
             agent: "claude".into(),
             project: None,

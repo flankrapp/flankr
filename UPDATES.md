@@ -476,3 +476,11 @@ These changes came before the program had version numbers.
 - `config.default.toml` has three such prompts as commented examples;
   none applies unless uncommented. The phone offers them in a later
   version.
+
+## 0.12.8 — 2026-12-07
+
+**Fixed**
+- An agent that started in a repository and then moved into one of its
+  worktrees is now reported on that worktree, from the folder herdr gives
+  for the pane's foreground process. Before, it was reported on the
+  repository's main checkout.

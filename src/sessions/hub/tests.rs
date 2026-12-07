@@ -1196,6 +1196,7 @@ fn new_lines(id: &str, own: &[(&str, &str)]) -> Vec<String> {
 
 fn pane_on(pane_id: &str, id: &str) -> crate::core::agents::AgentRef {
     crate::core::agents::AgentRef {
+        foreground_cwd: None,
         pane_id: pane_id.into(),
         agent: "claude".into(),
         project: Some("example".into()),

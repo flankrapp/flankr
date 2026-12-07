@@ -143,8 +143,13 @@ impl Services for DaemonPolicy {
                     .workspace_id
                     .as_ref()
                     .and_then(|ws| trees.get(ws))
-                    .zip(a.cwd.as_deref())
-                    .and_then(|(list, cwd)| super::worktrees::worktree_of(list, cwd))
+                    .and_then(|list| {
+                        super::worktrees::worktree_of_pane(
+                            list,
+                            a.foreground_cwd.as_deref(),
+                            a.cwd.as_deref(),
+                        )
+                    })
                     .map(|w| (w.path, w.branch, w.label));
                 crate::plugins::policy::overview::AgentPane {
                     pane_id: a.pane_id,

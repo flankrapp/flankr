@@ -1364,7 +1364,7 @@ checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
 
 [[package]]
 name = "flankr"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "async-compat",
  "async-trait",

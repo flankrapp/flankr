@@ -106,9 +106,50 @@ pub fn worktree_of(list: &[WorktreeInfo], cwd: &str) -> Option<WorktreeInfo> {
         .cloned()
 }
 
+/// The worktree an agent's pane is on: the one its foreground process's
+/// folder lies in, else the one its `cwd` lies in. An agent started in
+/// the repository and moved into a worktree has the repository as its
+/// `cwd` and the worktree as its foreground folder.
+pub fn worktree_of_pane(
+    list: &[WorktreeInfo],
+    foreground_cwd: Option<&str>,
+    cwd: Option<&str>,
+) -> Option<WorktreeInfo> {
+    foreground_cwd
+        .and_then(|f| worktree_of(list, f))
+        .or_else(|| cwd.and_then(|c| worktree_of(list, c)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_moved_into_a_worktree_is_on_it() {
+        let wt = |p: &str| WorktreeInfo {
+            path: p.into(),
+            ..WorktreeInfo::default()
+        };
+        let list = [wt("/r/.claude/worktrees/a"), wt("/r/.claude/worktrees/b")];
+        let on = |f: Option<&str>, c: Option<&str>| worktree_of_pane(&list, f, c).map(|w| w.path);
+        // Started in the repository, moved into a: on a.
+        assert_eq!(
+            on(Some("/r/.claude/worktrees/a/src"), Some("/r")).as_deref(),
+            Some("/r/.claude/worktrees/a")
+        );
+        // A foreground folder outside every worktree: cwd decides.
+        assert_eq!(
+            on(Some("/tmp"), Some("/r/.claude/worktrees/b")).as_deref(),
+            Some("/r/.claude/worktrees/b")
+        );
+        // Only cwd, as an older herdr reports.
+        assert_eq!(
+            on(None, Some("/r/.claude/worktrees/b")).as_deref(),
+            Some("/r/.claude/worktrees/b")
+        );
+        assert_eq!(on(Some("/r"), Some("/r")), None);
+        assert_eq!(on(None, None), None);
+    }
 
     #[test]
     fn a_cwd_in_a_worktree() {

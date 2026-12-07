@@ -376,6 +376,7 @@ fn pane_info(id: &str, focused: bool) -> PaneInfo {
     let mut extra = serde_json::Map::new();
     extra.insert("agent".to_string(), json!("claude"));
     PaneInfo {
+        foreground_cwd: None,
         pane_id: id.to_string(),
         terminal_title: None,
         cwd: Some("/tmp".to_string()),

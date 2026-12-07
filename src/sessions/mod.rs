@@ -1338,6 +1338,7 @@ mod tests {
         std::fs::write(dir.join("s1.jsonl"), text).unwrap();
         let sessions = Sessions::with_home(home.path());
         let pane = AgentRef {
+            foreground_cwd: None,
             pane_id: "w1:p1".into(),
             agent: "claude".into(),
             project: Some("example".into()),
