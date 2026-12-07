@@ -779,11 +779,7 @@ impl PlanList {
             // The active rows, then the closed **N inactive** section.
             let inactive = units.iter().filter(|(i, _)| *i).count();
             for (_, list) in units.iter_mut().filter(|(i, _)| !*i) {
-                for mut item in list.drain(..) {
-                    item.shift(y);
-                    y += item.rect.h;
-                    items.push(item);
-                }
+                y = place(list, y, &mut items);
             }
             if inactive > 0 {
                 let ikey = format!("inactive:{}", project.key());
@@ -794,11 +790,7 @@ impl PlanList {
                 items.push(item);
                 if open {
                     for (_, list) in units.iter_mut().filter(|(i, _)| *i) {
-                        for mut item in list.drain(..) {
-                            item.shift(y);
-                            y += item.rect.h;
-                            items.push(item);
-                        }
+                        y = place(list, y, &mut items);
                     }
                 }
             }
@@ -1998,6 +1990,21 @@ fn header_colour(p: &PolicyPlanGroup) -> [f32; 4] {
     }
 }
 
+/// A unit's items, laid out from 0 down, moved to start at `y` and added
+/// to `items`; the y after the unit. Each item already carries its place
+/// in the unit, so all of them move by the unit's start, not by a running
+/// sum (which drew every row after a unit's first one row too low, over
+/// the next unit).
+fn place(list: &mut Vec<Item>, y: f32, items: &mut Vec<Item>) -> f32 {
+    let mut end = y;
+    for mut item in list.drain(..) {
+        item.shift(y);
+        end = end.max(item.rect.y + item.rect.h);
+        items.push(item);
+    }
+    end
+}
+
 /// `text` cut with an ellipsis to fit `w` at `px` (an estimate of the
 /// face's advance, as the agent view's columns).
 fn ellipsis(text: &str, w: f32, px: f32) -> String {
@@ -2042,6 +2049,38 @@ mod tests {
             "unlinked": ["p3"], "paused": false
         }))
         .unwrap()
+    }
+
+    /// Every row starts where the one above it ends: no overlaps and no
+    /// gaps, with an agent's question and its buttons under its own row
+    /// (the owner's report of 2026-12-06 20:23 EST).
+    #[test]
+    fn rows_are_stacked_without_overlap() {
+        let mut l = list();
+        l.set_overview(Some(overview()), Grouping::ByPlan);
+        let items = &l.items;
+        assert!(items.len() > 3);
+        for pair in items.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!(
+                (b.rect.y - (a.rect.y + a.rect.h)).abs() < 0.01,
+                "{:?} then {:?}: {:?} then {:?}",
+                a.texts.first().map(|t| &t.0),
+                b.texts.first().map(|t| &t.0),
+                a.rect,
+                b.rect
+            );
+        }
+        // The asking agent's question row sits right under its own row.
+        let at = |needle: &str| {
+            items
+                .iter()
+                .position(|i| i.texts.iter().any(|t| t.0.contains(needle)))
+                .unwrap_or_else(|| panic!("no row with {needle}"))
+        };
+        let question = at("Shall I go on?");
+        let row = &items[question - 1];
+        assert!((items[question].rect.y - (row.rect.y + row.rect.h)).abs() < 0.01);
     }
 
     fn list() -> PlanList {

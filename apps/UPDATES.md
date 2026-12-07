@@ -530,3 +530,9 @@ These changes came before the app had version numbers.
   characters copied in, now pastes into the pairing field as one link.
 - A pairing link followed by more text on the same line now pastes
   without that text.
+
+## 0.8.6 — 2026-12-06
+
+**Fixed**
+- On the active tasks screen, an agent's question and its Yes and No
+  buttons are under that agent again, not drawn over the next one.
