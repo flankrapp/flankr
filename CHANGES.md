@@ -5920,3 +5920,36 @@ Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 3
   "asks: <question>" with the English prefix fixed in flankr-companion,
   while step 4 plans a copy key `tasks_subagent_asks` for that word. As
   written, the app could use the key only by stripping the prefix.
+
+## 2026-12-06 23:55 EST — Active specs and subagents, step 4: readings and departures
+
+Plan: `docs/design/20261206_03_ACTIVE_SPECS_AND_SUBAGENTS_PLAN.md`, step 4
+(the app 0.8.10).
+
+- **"asks:", by the owner's decision:** a subagent's question shows as
+  `SubagentRow::doing` builds it. There is no `tasks_subagent_asks` copy
+  key and the prefix is not stripped. Since 3.2 B draws that line dim,
+  an asking subagent's row is dim even while working.
+- **The section heading's copy key** is `tasks_open_questions_section`,
+  because `tasks_open_questions` already exists ("{{ n }} open
+  questions", the header line's).
+- **The N in "Open questions · N"** is the larger of `open_questions` and
+  the number of items sent, since the count can exceed the 12 sent. The
+  section is drawn only when `questions` is not empty.
+- **No bold:** the list has no bold face, so "N. lead" is drawn in the
+  primary ink and "recommended" in the secondary.
+- **A compact spec card** (a spec only by a change in the last day)
+  shows its Open questions section. A card the owner folded shows
+  neither section.
+- **The "Subagents" heading** is a dim, untappable line at the top of
+  the section.
+- **A second new hit, `ListHit::PlanPage(path)`,** opens the plan's page
+  through the planning plugin's menu path; it does nothing while that
+  plugin is off.
+- **The app keeps its own copy of the child rule** for cards that are
+  not specs, because flankr-companion's `child_works` is private;
+  `INACTIVE_AFTER` now comes from `SUBAGENT_RECENT_SECS`.
+- **The Done when names a package `flankr-companion-app`;** the package
+  is `companion`.
+- **Not tested:** lib.rs's handling of the two new hits, and opening a
+  subagent on a device.
