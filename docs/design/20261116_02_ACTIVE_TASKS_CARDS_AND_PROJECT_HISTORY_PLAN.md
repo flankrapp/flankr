@@ -299,3 +299,62 @@ should be folded by default and pushed down the list". Step 3 had read
    - Inactive projects are ordered newest activity first.
 
    Each is shown by a test in the app's plan_list tests.
+
+## Amendment — 2026-12-07 08:01 EST: stale questions, active order, and swiping a card to inactive
+
+On the owner's instruction. The owner reported, verbatim: "the active
+tasks tab is listing a game project which hasn't been modified in more
+than a week as the first entry, just because it has an open question".
+To the proposal of items 1 and 2 the owner said, verbatim: "yes, also
+swiping off an active tasks card should move it to inactive and with
+the open question just an indicator on the card, not something that
+grabs notice".
+
+1. **Owner input has an age limit (replaces "an actionable owner input"
+   in decision 2.4 item 1).** A question, confirmation or policy "ask"
+   waiting on the owner makes its card active only while the agent it
+   waits on was last active within three days, the window decision 2.3
+   uses for plan history. The last activity is the agent's newest
+   activity time as `newest_activity` reads it (the 23:21 EST amendment,
+   item 3). An agent with no activity time counts as older. An older
+   waiting input leaves the card's activity to the other conditions
+   (task, a working or recent session, an actionable policy decision).
+2. **Active projects are ordered too (replaces "Keep active projects in
+   the current activity order" in decision 2.4 item 1, and "Active
+   projects keep their order above the divider" in the 23:21 EST
+   amendment, item 3).** Active projects are ordered by their newest
+   activity, newest first, by the same rule as inactive projects below
+   the divider, with ties and projects with none by name.
+3. **Swiping an active card makes it inactive (replaces, for plan cards,
+   the 2026-11-13 01:07 EST amendment's item 3, a swiped task hidden).**
+   A sideways swipe on a plan's card no longer hides it. The card stays
+   where an inactive card goes: compact, behind its project's
+   inactive-task disclosure when it has an allocated session, and its
+   project counts as inactive if no other card of it is active, so the
+   project folds and sorts below the divider by items 1 and 2 and the
+   23:21 EST amendment. The swipe holds until something new happens on
+   the card after it: a new waiting input, a new event row, a task state
+   change, or an agent's activity time later than the swipe. Then the
+   card is judged by item 1 and decision 2.4 again. A swipe on an
+   inactive card does nothing. "N hidden · Show" no longer counts plan
+   cards. Event rows keep their own swipe (the 01:07 EST amendment,
+   item 2). Swipes are kept for the app's run, as hidden tasks were.
+4. **A waiting input on an inactive card is an indicator (adds to
+   decision 2.2).** On a card that is inactive, by item 1's age limit or
+   by item 3's swipe, a waiting question, confirmation or ask is not
+   drawn as its full row with its buttons. It is one dim line in the
+   card's secondary ink, "? Asking" for a question and "? Confirm" for
+   a confirmation or ask, at the card's normal text size, with no
+   accent colour, no sound and no badge. A tap on it opens the agent,
+   where it can be answered. An active card draws its waiting input as
+   now.
+5. **Done when (adds to decision 2.4's).** Tests in the app's plan_list
+   tests show:
+   - a project whose only activity is a question older than three days
+     is inactive, sorts below the divider, starts folded, and its card
+     shows the dim indicator and no buttons;
+   - active projects are ordered newest activity first;
+   - a swiped active card becomes inactive and stays listed, and its
+     project moves below the divider when it was its only active card;
+   - a new event or activity after the swipe makes the card active
+     again.
