@@ -564,3 +564,14 @@ These changes came before the app had version numbers.
 **Removed**
 - Policy lines that can no longer be acted on. The latest stop, and why,
   stays.
+
+## 0.8.9 — 2026-12-06
+
+**Changed**
+- On the active tasks screen, tapping a project's name folds or unfolds
+  the whole project again, and "Not on a plan" folds the same way. The
+  arrow beside the name still opens the project's main agent.
+- Quiet projects below the dotted line start folded, ordered by when
+  they were last active, so the longest-quiet are at the bottom. A
+  project that becomes active opens.
+- A fold you set stays through refreshes until the app restarts.
