@@ -635,7 +635,7 @@ impl Plugin for PlanPolicy {
     }
 
     fn version(&self) -> PluginVersion {
-        PluginVersion::Semver("0.1.4")
+        PluginVersion::Semver("0.1.5")
     }
 
     fn menu(&self) -> &'static [MenuItem] {
@@ -771,6 +771,20 @@ impl Plugin for PlanPolicy {
     }
 }
 
+/// `root`'s plans in `seen` replaced by `plans`, as just read: the
+/// project's plans that are gone go, other projects' stay (plan
+/// 20261116_02, 2.3 item 4).
+fn replace_plans(
+    seen: &mut BTreeMap<String, overview::PlanSeen>,
+    root: &str,
+    plans: &[plans::PlanDoc],
+) {
+    seen.retain(|_, s| s.root != root);
+    for p in plans {
+        seen.insert(p.path.clone(), overview::PlanSeen::of(root, p));
+    }
+}
+
 /// The `overview` body from what the plugin holds.
 fn overview_of(state: &State, panes: &[overview::AgentPane], tasks: &[Task]) -> Value {
     let links: BTreeMap<String, overview::Link> = state
@@ -796,18 +810,17 @@ fn overview_of(state: &State, panes: &[overview::AgentPane], tasks: &[Task]) -> 
 
 impl PlanPolicy {
     /// `overview {}` (plan 20261112_03, 2.2 item 1): the project's plans
-    /// read again, then the view's body.
+    /// read again, in place of what was kept of them, so a plan whose file
+    /// is gone has no row (plan 20261116_02, 2.3 item 4); then the view's
+    /// body.
     async fn overview_call(&self, ctx: &PluginCtx) -> Result<Value, PluginError> {
         let checkout = worktree::checkout(ctx).await;
         let ctx = checkout.main.as_ref().unwrap_or(ctx);
-        if let Ok(root) = root_of(ctx) {
-            let plans = plans::list(ctx).await.unwrap_or_default();
+        if let Ok(root) = root_of(ctx)
+            && let Ok(plans) = plans::list(ctx).await
+        {
             let mut state = self.state.lock().unwrap();
-            for p in &plans {
-                state
-                    .plans_seen
-                    .insert(p.path.clone(), overview::PlanSeen::of(&root, p));
-            }
+            replace_plans(&mut state.plans_seen, &root, &plans);
         }
         let panes = match &self.services {
             Some(s) => s.agent_panes().await,

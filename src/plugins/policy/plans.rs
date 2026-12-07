@@ -49,6 +49,9 @@ pub struct PlanDoc {
     pub consolidates: Vec<String>,
     /// The text read (at most 64 KiB).
     pub text: String,
+    /// When it last changed, minutes since 1970, UTC, from the whole file
+    /// ([`reader::updated_minutes`]; plan 20261116_02, 2.3 item 1).
+    pub updated: Option<i64>,
 }
 
 impl PlanDoc {
@@ -158,6 +161,10 @@ pub fn parse(path: &str, text: &str, bytes: &[u8]) -> PlanDoc {
         amendments,
         consolidates,
         text: text.to_string(),
+        updated: reader::updated_minutes(
+            &String::from_utf8_lossy(bytes),
+            reader::file_name(file).map(|f| f.date).as_deref(),
+        ),
     }
 }
 

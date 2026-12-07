@@ -1016,8 +1016,11 @@ async fn the_overview_links_panes_to_plans() {
         .await;
     let o = e.policy.call("overview", json!({}), &c).await.unwrap();
     let plans = o["plans"].as_array().unwrap();
-    assert_eq!(plans.len(), 1, "{o}");
+    // The Implemented plan's row as the project's history (plan
+    // 20261116_02, 2.3), with no pane.
+    assert_eq!(plans.len(), 2, "{o}");
     assert_eq!(plans[0]["path"], PLAN_PATH);
+    assert_eq!(plans[1]["agents"], json!([]));
     assert_eq!(plans[0]["title"], "A sample plan");
     assert_eq!(plans[0]["steps_total"], 5);
     let agents = plans[0]["agents"].as_array().unwrap();
@@ -1133,7 +1136,8 @@ async fn build_once_keeps_a_task_it_already_has() {
 
 /// Plan 20261112_03, the 2026-11-13 01:52 EST amendment, items 2, 4 and
 /// 6: every plan in a stage shows, with its project and its open
-/// questions; an Implemented plan without a task does not.
+/// questions; since plan 20261116_02 (2.3), an Implemented plan without a
+/// task too, as history, each with when it last changed.
 #[tokio::test]
 async fn overview_lists_the_projects_plans_in_their_stages() {
     let e = env();
@@ -1148,8 +1152,26 @@ async fn overview_lists_the_projects_plans_in_their_stages() {
     let paths: Vec<&str> = plans.iter().map(|p| p["path"].as_str().unwrap()).collect();
     assert_eq!(
         paths,
-        ["docs/design/20261113_01_ASKING_PLAN.md", PLAN_PATH],
-        "newest first; the Implemented plan left out"
+        [
+            "docs/design/20261113_01_ASKING_PLAN.md",
+            PLAN_PATH,
+            "docs/design/20261111_01_OLD_PLAN.md"
+        ],
+        "newest first; the Implemented plan as history"
+    );
+    // Its newest amendment's time; else its front matter's date; else its
+    // file name's.
+    let updated: Vec<&str> = plans
+        .iter()
+        .map(|p| p["updated_at"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        updated,
+        [
+            "2026-11-13T06:00:00Z",
+            "2026-11-12T00:00:00Z",
+            "2026-11-11T00:00:00Z"
+        ]
     );
     assert_eq!(plans[0]["open_questions"], 1);
     assert_eq!(plans[1]["open_questions"], 0);
@@ -1278,8 +1300,9 @@ async fn a_goal_links_its_pane_ahead_of_an_older_task() {
 }
 
 /// Plan 20261112_03, the 2026-11-13 11:58 EST amendment, item 2: a
-/// closed plan is followed on, and has no row; an Implemented plan's row
-/// shows only while it has a task, with no agent.
+/// closed plan is followed on, and a Consolidated one has no row; an
+/// Implemented plan's row has no agent (since plan 20261116_02, 2.3, it
+/// is history with or without a task).
 #[tokio::test]
 async fn a_closed_plan_is_not_active() {
     let e = env_with(|state| Fake {
@@ -1362,7 +1385,9 @@ async fn a_closed_plan_is_not_active() {
     )
     .unwrap();
     let o = e.policy.call("overview", json!({}), &c).await.unwrap();
-    assert!(row(&o, GATHER_PATH).is_none(), "{o}");
+    // Since plan 20261116_02 (2.3), its row stays as history, with no
+    // pane.
+    assert_eq!(row(&o, GATHER_PATH).unwrap()["agents"], json!([]), "{o}");
     assert_eq!(o["unlinked"], json!(["w1:p1", "w1:p2"]));
     // An Implemented plan with a task shows, with no agent under it.
     std::fs::write(e.root.join(GATHER_PATH), plan_text("Draft")).unwrap();
@@ -1382,4 +1407,20 @@ async fn a_closed_plan_is_not_active() {
     let done = row(&o, GATHER_PATH).expect("an Implemented plan with a task");
     assert_eq!(done["agents"], json!([]));
     assert!(o["unlinked"].as_array().unwrap().contains(&json!("w1:p1")));
+}
+
+/// Plan 20261116_02, 2.3 item 4: each overview reads the project's plans
+/// again in place of what it kept, so a plan whose file is gone has no
+/// row, and a new one has.
+#[tokio::test]
+async fn the_overview_drops_a_plan_whose_file_is_gone() {
+    let e = env();
+    let c = ctx_as(&e.root, owner(), on()).await;
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    assert!(row(&o, PLAN_PATH).is_some(), "{o}");
+    std::fs::remove_file(e.root.join(PLAN_PATH)).unwrap();
+    std::fs::write(e.root.join(WIDGET_PATH), plan_text("Draft")).unwrap();
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    assert!(row(&o, PLAN_PATH).is_none(), "gone: {o}");
+    assert!(row(&o, WIDGET_PATH).is_some(), "new: {o}");
 }

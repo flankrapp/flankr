@@ -442,3 +442,19 @@ These changes came before the program had version numbers.
   phone reads it is unchanged. The white margin inside the border is
   narrower, so the code and its border are two columns narrower than the
   code was, and as tall apart from the two blank lines.
+
+## 0.12.6 — 2026-12-06
+
+**Changed**
+- The plan policy plugin's overview (0.1.5) now also lists a project's
+  recent Implemented, Retired and Hold plans as its history: up to five
+  plans per project, with every In implementation plan and every plan
+  with a task always included. Superseded and Consolidated plans are
+  left out.
+- Each plan in the overview carries when it last changed: its newest
+  amendment, or else its date.
+- An agent linked to a plan beyond those five is listed as not on a
+  plan.
+
+**Fixed**
+- A plan whose file was deleted no longer stays in the overview.

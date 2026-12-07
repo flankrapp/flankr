@@ -748,6 +748,49 @@ pub fn update_key(t: &str) -> Option<i64> {
     Some(minutes)
 }
 
+/// When a plan last changed, as minutes since 1970, UTC
+/// (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md,
+/// 2.3 item 1): its newest `## Amendment — <timestamp>:` heading outside
+/// fenced code, else its front matter's `date`, else `file_date` (the
+/// file name's), each read by [`update_key`].
+pub fn updated_minutes(text: &str, file_date: Option<&str>) -> Option<i64> {
+    let lines: Vec<&str> = text.lines().collect();
+    let (date, body_start) = match front_matter(&lines) {
+        Some(Ok((f, after))) => (f.date, after),
+        _ => (None, 0),
+    };
+    let mut in_fence = false;
+    let mut newest: Option<i64> = None;
+    for line in lines.iter().skip(body_start) {
+        if fence(line) {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && let Some(t) = amendment_heading(line).and_then(|(ts, _)| update_key(&ts)) {
+            newest = Some(newest.map_or(t, |n| n.max(t)));
+        }
+    }
+    newest
+        .or_else(|| date.as_deref().and_then(update_key))
+        .or_else(|| file_date.and_then(update_key))
+}
+
+/// `minutes` since 1970, UTC, in RFC 3339: `2026-12-07T01:43:00Z`.
+pub fn rfc3339_of_minutes(minutes: i64) -> String {
+    let (days, rest) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+    // Howard Hinnant's `civil_from_days`.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:00Z", rest / 60, rest % 60)
+}
+
 /// A status as the plan table abbreviates it (the plan's 23:14 EDT
 /// amendment, "the plan table's statuses abbreviated"): `Draft`, `Hold`,
 /// `InImpl`, `Impl`, `Succd` and `Rtrd`; any other its first five letters.
@@ -1250,6 +1293,31 @@ mod tests {
             "{:?}",
             q.items.iter().map(|i| &i.answered).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn plans_updated_at() {
+        let text = "---\ntitle: T\ndate: 2026-11-16\nstatus: Draft\n---\n\n```\n## Amendment \u{2014} 2027-01-01 09:00 EST: in a fence\n```\n\n## Amendment \u{2014} 2026-12-06 20:43 EST: approved\n\n## Amendment \u{2014} 2026-12-06 20:50 EST: the five places\n\n## Amendment \u{2014} 2026-12-01 10:00 EST: out of order\n";
+        let t = updated_minutes(text, Some("2026-11-16")).unwrap();
+        assert_eq!(
+            rfc3339_of_minutes(t),
+            "2026-12-07T01:50:00Z",
+            "the newest, in UTC"
+        );
+        let none = "---\ntitle: T\ndate: 2026-11-16\n---\n";
+        assert_eq!(
+            rfc3339_of_minutes(updated_minutes(none, Some("2026-11-10")).unwrap()),
+            "2026-11-16T00:00:00Z",
+            "the front matter's date"
+        );
+        assert_eq!(
+            rfc3339_of_minutes(updated_minutes("# no front matter\n", Some("2026-11-10")).unwrap()),
+            "2026-11-10T00:00:00Z",
+            "the file name's"
+        );
+        assert_eq!(updated_minutes("x", None), None);
+        assert_eq!(rfc3339_of_minutes(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_of_minutes(-1), "1969-12-31T23:59:00Z");
     }
 
     #[test]
