@@ -1181,6 +1181,96 @@ async fn overview_lists_the_projects_plans_in_their_stages() {
     assert_eq!(plans[0]["project"]["root"], e.root.display().to_string());
 }
 
+const CHOICES_PATH: &str = "docs/design/20261113_02_CHOICES_PLAN.md";
+const MANY_PATH: &str = "docs/design/20261113_03_MANY_PLAN.md";
+
+/// A neutral plan whose second open question an amendment answered and
+/// whose third is long.
+fn choices_text(long: &str) -> String {
+    format!(
+        "---\ntitle: Choices\nstatus: Draft\n---\n\n## 5. Open questions\n\n\
+         1. **Colour.** Which colour should the widget use,\n   \
+         and in which shade? Recommend blue.\n\
+         2. **Size.** How large?\n\
+         3. {long}\n\n\
+         ## Amendment \u{2014} 2026-11-13 02:00 EST: notes\n\n\
+         This answers open question 2.\n"
+    )
+}
+
+/// Plan 20261206_03, 3.2 A and step 1: a plan row carries its unanswered
+/// open questions, in order, the lead apart and the text on one line, cut
+/// at a word to 240 characters; `open_questions` is the count, as before;
+/// a plan with no section has no `questions`.
+#[tokio::test]
+async fn overview_rows_carry_the_unanswered_questions() {
+    let e = env();
+    let long = "Whether the corners should be rounded, ".repeat(10);
+    let long = long.trim_end();
+    std::fs::write(e.root.join(CHOICES_PATH), choices_text(long)).unwrap();
+    let c = ctx_as(&e.root, owner(), on()).await;
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    let r = row(&o, CHOICES_PATH).unwrap();
+    assert_eq!(r["open_questions"], 2, "the count is unchanged");
+    let qs = r["questions"].as_array().unwrap();
+    assert_eq!(qs.len(), 2, "the answered item is left out: {qs:?}");
+    assert_eq!(
+        qs[0],
+        json!({
+            "n": 1,
+            "lead": "Colour.",
+            "text": "Which colour should the widget use, and in which shade? Recommend blue.",
+            "recommended": true,
+        })
+    );
+    assert_eq!(qs[1]["n"], 3);
+    assert_eq!(qs[1]["lead"], serde_json::Value::Null);
+    assert_eq!(qs[1]["recommended"], false);
+    let text = qs[1]["text"].as_str().unwrap();
+    assert!(
+        text.chars().count() <= overview::QUESTION_TEXT_MAX,
+        "{text}"
+    );
+    let head = text.strip_suffix('…').expect("cut with …");
+    assert!(!head.ends_with(' '), "{text}");
+    assert!(
+        long.starts_with(head) && long[head.len()..].starts_with(' '),
+        "cut at a word: {text}"
+    );
+    // No section, no field.
+    let plain = row(&o, PLAN_PATH).unwrap();
+    assert_eq!(plain["open_questions"], 0);
+    assert!(plain.get("questions").is_none(), "{plain}");
+}
+
+/// Plan 20261206_03, 3.2 A: at most twelve questions are sent, the first
+/// twelve in order, and `open_questions` still counts all thirteen.
+#[tokio::test]
+async fn overview_rows_send_at_most_twelve_questions() {
+    let e = env();
+    let items: String = (1..=13)
+        .map(|n| format!("{n}. **Point {n}.** Is it so?\n"))
+        .collect();
+    std::fs::write(
+        e.root.join(MANY_PATH),
+        format!("---\ntitle: Many\nstatus: Draft\n---\n\n## Open questions\n\n{items}"),
+    )
+    .unwrap();
+    let c = ctx_as(&e.root, owner(), on()).await;
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    let r = row(&o, MANY_PATH).unwrap();
+    assert_eq!(r["open_questions"], 13);
+    let ns: Vec<u64> = r["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["n"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ns, (1..=12).collect::<Vec<u64>>());
+    assert_eq!(r["questions"][11]["lead"], "Point 12.");
+    assert_eq!(r["questions"][11]["text"], "Is it so?");
+}
+
 const WIDGET_PATH: &str = "docs/design/20261113_01_WIDGET_PLAN.md";
 const GATHER_PATH: &str = "docs/design/20261113_02_GATHER_PLAN.md";
 

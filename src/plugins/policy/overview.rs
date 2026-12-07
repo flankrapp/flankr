@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::plans::PlanDoc;
 use super::store::Task;
+use crate::plugins::planning::reader::Question;
 
 /// At most one `overview` notification per this long; the latest wins.
 pub const COALESCE: Duration = Duration::from_millis(500);
@@ -38,6 +39,9 @@ pub struct PlanSeen {
     pub steps_total: usize,
     /// Its open questions no amendment answered (plan 20261113_02).
     pub open_questions: usize,
+    /// The first [`QUESTIONS_MAX`] of them, in order (plan 20261206_03,
+    /// 3.2 A).
+    pub questions: Vec<SeenQuestion>,
     /// When it last changed, minutes since 1970, UTC (plan 20261116_02,
     /// 2.3 item 1).
     pub updated: Option<i64>,
@@ -45,12 +49,25 @@ pub struct PlanSeen {
 
 impl PlanSeen {
     pub fn of(root: &str, plan: &PlanDoc) -> PlanSeen {
+        let open: Vec<Question> = crate::plugins::planning::reader::questions_of_text(&plan.text)
+            .map(|q| {
+                q.items
+                    .into_iter()
+                    .filter(|i| i.answered.is_none())
+                    .collect()
+            })
+            .unwrap_or_default();
         PlanSeen {
             root: root.to_string(),
             title: plan.title.clone(),
             status: plan.status.clone(),
             steps_total: plan.steps.len(),
-            open_questions: crate::plugins::planning::reader::open_question_count(&plan.text),
+            open_questions: open.len(),
+            questions: open
+                .iter()
+                .take(QUESTIONS_MAX)
+                .map(SeenQuestion::of)
+                .collect(),
             updated: plan.updated,
         }
     }
@@ -71,6 +88,70 @@ impl PlanSeen {
     fn excluded(&self) -> bool {
         HISTORY_EXCLUDED.contains(&self.base().as_str())
     }
+}
+
+/// The most open questions a plan row carries (plan 20261206_03, 3.2 A);
+/// `open_questions` still counts them all.
+pub const QUESTIONS_MAX: usize = 12;
+/// The most characters of a question's text on a plan row, `…` included.
+pub const QUESTION_TEXT_MAX: usize = 240;
+
+/// One unanswered open question, as a plan row carries it (plan
+/// 20261206_03, 3.2 A).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeenQuestion {
+    pub n: u32,
+    /// The `**…**` it opens with, as the planning reader gives it.
+    pub lead: Option<String>,
+    /// Its text without the lead, on one line, at most
+    /// [`QUESTION_TEXT_MAX`] characters, cut at a word with `…`.
+    pub text: String,
+    /// Whether it has a recommendation.
+    pub recommended: bool,
+}
+
+impl SeenQuestion {
+    pub fn of(q: &Question) -> SeenQuestion {
+        let rest = match &q.lead {
+            Some(lead) => q
+                .text
+                .strip_prefix(&format!("**{lead}**"))
+                .unwrap_or(&q.text),
+            None => &q.text,
+        };
+        let folded = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+        SeenQuestion {
+            n: q.n,
+            lead: q.lead.clone(),
+            text: cut_at_word(&folded, QUESTION_TEXT_MAX),
+            recommended: q.recommendation.is_some(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "n": self.n,
+            "lead": self.lead,
+            "text": self.text,
+            "recommended": self.recommended,
+        })
+    }
+}
+
+/// `s`, on one line, cut to at most `max` characters, `…` included, at
+/// the last space that fits; within a word only when one word fills it.
+fn cut_at_word(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let end = s.char_indices().nth(keep).map_or(s.len(), |(i, _)| i);
+    let head = &s[..end];
+    let head = match head.rfind(' ') {
+        Some(at) if at > 0 => &head[..at],
+        _ => head,
+    };
+    format!("{}…", head.trim_end())
 }
 
 /// The most plans of one project the overview sends besides those In
@@ -303,6 +384,10 @@ pub fn build(i: &Inputs) -> Value {
                 row["steps_total"] = json!(s.steps_total);
                 row["project"] = project_of(&s.root);
                 row["open_questions"] = json!(s.open_questions);
+                if !s.questions.is_empty() {
+                    row["questions"] =
+                        Value::Array(s.questions.iter().map(SeenQuestion::json).collect());
+                }
                 if let Some(m) = s.updated {
                     row["updated_at"] =
                         json!(crate::plugins::planning::reader::rfc3339_of_minutes(m));

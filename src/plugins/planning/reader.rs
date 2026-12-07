@@ -1042,9 +1042,9 @@ fn answers_all(subject: &str, body: &str) -> bool {
             .contains("answered the open questions")
 }
 
-/// How many of a plan's open questions no amendment answered, from its
-/// whole text (for the plan policy's `overview`).
-pub fn open_question_count(text: &str) -> usize {
+/// A plan's open questions, from its whole text (for the plan policy's
+/// `overview`: its `open_questions` count and `questions` rows).
+pub fn questions_of_text(text: &str) -> Option<Questions> {
     let lines: Vec<&str> = text.lines().collect();
     let body_start = match front_matter(&lines) {
         Some(Ok((_, after))) => after,
@@ -1067,7 +1067,7 @@ pub fn open_question_count(text: &str) -> usize {
             });
         }
     }
-    open_questions(&lines, body_start, &amendments).map_or(0, |q| q.open())
+    open_questions(&lines, body_start, &amendments)
 }
 
 /// The open questions of a plan's `lines` (decision 2): the last level-2

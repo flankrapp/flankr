@@ -1,7 +1,7 @@
 ---
 title: Active tasks for specs in progress, their open questions, the subagents doing the work, and configured prompts that ask for changes to a spec
 date: 2026-12-06
-status: Draft
+status: In implementation
 covers:
   - "Which plans are specs in progress: a reading of the cards plan's own plan selection, with no second list"
   - "A spec's questions on its card: the plan's unanswered Open questions items, carried on the policy overview's plan rows as an optional `questions` list, and the questions its agents ask, which the cards plan already shows as input sections"
@@ -589,3 +589,9 @@ recommended answer to each open question, which are now decisions:
 Its status stays Draft until the commit that starts step 1, which sets
 `In implementation` with its own amendment. Steps 4 to 6 wait for the
 active tasks cards plan's steps, as decision and step text say.
+
+## Amendment — 2026-12-06 22:36 EST: implementation started
+
+Implementation has started with step 1, in the policy plugin 0.1.6. The
+status is `In implementation`, and this document is now immutable; it
+changes only on the owner's explicit instruction.

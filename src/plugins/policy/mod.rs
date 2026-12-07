@@ -635,7 +635,7 @@ impl Plugin for PlanPolicy {
     }
 
     fn version(&self) -> PluginVersion {
-        PluginVersion::Semver("0.1.5")
+        PluginVersion::Semver("0.1.6")
     }
 
     fn menu(&self) -> &'static [MenuItem] {
