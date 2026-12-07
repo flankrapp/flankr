@@ -233,3 +233,36 @@ certain amount of vertical height".
 Implementation has started with step 1, in flankr-companion 0.8.18. The
 status is `In implementation`, and this document is now immutable; it
 changes only on the owner's explicit instruction.
+
+## Amendment — 2026-12-06 20:50 EST: a plan with no update time, and the five places
+
+On the owner's instruction ("Yes, write those two changes as one
+amendment"), after step 1 showed how decision 2.3 read literally would
+behave.
+
+1. **A missing `updated_at` (replaces decision 2.3 item 1's last
+   sentence, "The client treats a missing value as oldest").** A plan
+   whose row has no `updated_at` (from a daemon older than step 3) is
+   treated as fresh: it is never hidden by the three-day rule. Among the
+   others it still sorts as oldest, then by path. Read literally, every
+   Draft plan with no task would be hidden for anyone with an older
+   daemon, so they would see fewer plans than today.
+2. **The five places (replaces decision 2.3 items 2 and 3's order).**
+   For each project root, after removing `Superseded` and `Consolidated`
+   plans:
+   1. Every plan that is `In implementation`, or has an active task
+      (the policy task flag), is shown, however many there are and
+      however old.
+   2. The remaining places, up to five in all, are filled from the
+      other plans: newest `updated_at` first, ties by path descending,
+      each hidden if older than three days (item 1 aside).
+   3. When the plans of step 1 are five or more, no other plan is shown.
+
+   Read literally, the five-plan cut came before the exceptions, so an
+   `In implementation` plan or one with an active task could be dropped
+   as the sixth newest.
+3. **Step 1's rules change with it.** `place_plans` and its tests in
+   flankr-companion follow items 1 and 2, in step 3's commits:
+   `missing_updated_at_is_oldest` becomes a test that such a plan is
+   kept, and a new test shows an `In implementation` plan kept as the
+   sixth newest. Decision 2.3's Done when holds with these readings.
