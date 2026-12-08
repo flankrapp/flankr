@@ -6064,3 +6064,11 @@ commits that first released them on another branch, whose tags
 `flankr-app-v0.8.14`) are not moved, so the commits here carry no tags,
 with the same versions and the same `VERSIONS.md`, `UPDATES.md` and
 `apps/UPDATES.md` entries.
+
+## 2026-12-07 22:35 EST — A global Voice setting and the shared voice models (plan 20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN)
+
+New planned work, asked for by the owner: a *Voice* setting that the
+other voice options depend on; with it on and All files access off on
+Android, an *Enable voice models* dialog at start and on leaving
+Settings; flankr-audio on libvoicexn 0.4.2, finding the models in the
+shared voicexn folder and moving the app's own copies there.
