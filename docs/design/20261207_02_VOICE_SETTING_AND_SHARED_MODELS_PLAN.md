@@ -262,3 +262,11 @@ Implementation has started with step 1, in the commit that sets `status:
 In implementation`. This document is now immutable: it changes only on the
 owner's explicit instruction. Departures are recorded in `CHANGES.md`
 (22:47 EST).
+
+## Amendment — 2026-12-07 22:39 EST: a correction to the previous amendment's time
+
+The amendment headed "2026-12-07 22:47 EST: implementation started; the
+document is now immutable" was written at 22:39 EST by the system clock,
+and the `CHANGES.md` entry it names is the one whose heading says 22:47
+EST, also written at 22:39 EST. Both headings' times were mistyped; their
+text stands.
