@@ -245,3 +245,13 @@ the `mobile-all-files-access` feature.
 2. **A new install's default.** Recommended: off, so no model loads and
    nothing is asked for until voice is wanted. On would show the dialog
    at the first start.
+
+## Amendment — 2026-12-07 22:37 EST: approved with the recommended answers
+
+The owner approved this plan on 2026-12-07 ("yes, approve with the
+recommended answers"). Section 5's open questions are settled as
+recommended, which the body already says, so nothing in it changes:
+*Voice* is the first row of the Voice section, and the speak options and
+*Speaking voice* stay in the Sound section, drawn inactive while it is
+off; a new install has *Voice* off. The status stays `Draft` until the
+commit that implements step 1 sets `In implementation`.
