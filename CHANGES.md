@@ -6083,3 +6083,9 @@ shared voicexn folder and moving the app's own copies there.
 - **`SttEvent::Vocabulary` (libvoicexn 0.3.0) is logged, not passed on.**
   It says a phrase list took effect; the companion writes its own list
   and needs no answer, so `Pump::on_stt` gives no `AudioEvent` for it.
+
+## 2026-12-07 22:39 EST — A correction to the previous entry's time
+
+The entry headed "2026-12-07 22:47 EST — Voice setting and shared models,
+step 1: departures" was written at 22:39 EST by the system clock; its
+heading's time was mistyped. Its text stands.
