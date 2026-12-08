@@ -6133,3 +6133,17 @@ step 4 (2.2), to make the dialog fit and work outside Settings.
   while open. Its title is the first line of its text, in bold.
 - When Android's page doesn't open, the dialog is closed and the notice
   "Couldn't open Android's settings" shows in its place, with *OK*.
+
+## 2026-12-08 02:12 EST — Tasks CLI and message times, steps 1 and 2: small departures
+
+Small departures from plan 20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.
+
+- Step 1: `tasks.list`'s params are a type, `TasksListParams { all }`,
+  beside the result types; the plan gives them only as JSON.
+- Step 2: `SessionReader::last_message`'s default returns `None` ("no
+  message known"), not the modification time, and `sessions::activity`
+  falls back to the newest write itself, so it knows whether the time is
+  a message's or a file's. `Activity` gains `written` (the newest write,
+  which still says whether a turn is live, 2.1 item 5) and `source`.
+  The Claude Code reader reads a message's time to the second, as
+  `children::rfc3339_secs` parses it.
