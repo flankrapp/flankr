@@ -89,6 +89,7 @@ pub mod remotes;
 pub mod scanner;
 pub mod session_cards;
 pub mod settings;
+pub mod shared_models;
 #[cfg(all(test, not(target_os = "android")))]
 mod startup_tests;
 #[cfg(all(test, not(target_os = "android")))]
@@ -99,7 +100,7 @@ pub mod titlebar;
 pub mod ui;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use flankr_audio::libvoicexn::config::SttQuant;
@@ -113,8 +114,8 @@ use libcontrols::{DrawContext, DrawerLayers};
 use libflankr_proto::common::AgentInfo;
 use libmorph::camera::{CameraEvent, Fit, ScanId, Viewfinder, ViewfinderOptions};
 use libmorph::{
-    AudioSetup, Frame, Key, KeyStatus, LimitsRequest, MorphApp, MorphContext, RenderStatus, Touch,
-    TouchPhase, wgpu,
+    AllFilesAccess, AudioSetup, Frame, Key, KeyStatus, LimitsRequest, MorphApp, MorphContext,
+    RenderStatus, Touch, TouchPhase, wgpu,
 };
 use libmsdf::GpuSdfRenderer;
 use libmsdf::drawlist::{AtlasId, AtlasSet, DrawList};
@@ -719,21 +720,45 @@ fn open_link(ctx: &MorphContext, url: &str) {
     }
 }
 
-/// The models: `<data dir>/<name>` on Android, `--models <dir>` (default
-/// `models/`) on the desktop. libmorph 0.4.0 gives a data directory on the
-/// desktop too; the models and the vocabulary stay where they were there.
-fn audio_config(ctx: &MorphContext, args: &Args) -> AudioConfig {
+/// The app's own models folder: the data directory on Android, `models/`
+/// on the desktop unless `--models` names a folder. libmorph 0.4.0 gives a
+/// data directory on the desktop too; the models and the vocabulary stay
+/// where they were there.
+fn own_models(ctx: &MorphContext, args: &Args) -> Option<PathBuf> {
+    if cfg!(target_os = "android") {
+        ctx.data_dir().map(Path::to_path_buf)
+    } else if args.models.is_none() {
+        Some(PathBuf::from("models"))
+    } else {
+        None
+    }
+}
+
+/// The models (plan 20261207_02, 2.3): the first complete copy of each in
+/// `VOICEXN_MODELS`, `--models` (the desktop), the shared voicexn folder
+/// (on Android while All files access is granted) and the app's own
+/// folder. With no complete copy, the app's own folder, so the session
+/// reports what is missing as before.
+fn audio_config(ctx: &MorphContext, args: &Args, access: AllFilesAccess) -> AudioConfig {
     let android_dir = ctx.data_dir().filter(|_| cfg!(target_os = "android"));
-    let models = match android_dir {
-        Some(dir) => dir.to_path_buf(),
-        None => args
-            .models
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("models")),
+    let own = own_models(ctx, args);
+    let shared = shared_models::shared_root(ctx, access);
+    let roots = shared_models::roots(args.models.as_deref(), shared.as_deref(), own.as_deref());
+    let mut config = match AudioConfig::in_roots(&roots, AudioConfig::default().vocab_file) {
+        Ok(config) => config,
+        Err(missing) => {
+            log::warn!("models: {missing}");
+            let dir = args
+                .models
+                .clone()
+                .or(own)
+                .unwrap_or_else(|| PathBuf::from("models"));
+            AudioConfig::new(dir)
+        }
     };
-    let mut config = AudioConfig::new(&models);
     if let Some(dir) = android_dir {
-        // Next to the keys, which on Android are not files.
+        // Next to the keys, which on Android are not files; the app's own,
+        // wherever the models are.
         config.vocab_file = Some(dir.join("vocab.txt"));
     }
     if let Some(quant) = args.quant {
@@ -5459,7 +5484,20 @@ impl MorphApp for App {
         sdf.upload_atlas_set(&gpu.queue, &fonts);
 
         let args = Args::parse(ctx.args());
-        let audio_config = audio_config(ctx, &args);
+        let access = shared_models::access(ctx);
+        log::info!("models: all files access {access:?}");
+        let audio_config = audio_config(ctx, &args, access);
+        // The app's own copies move to the shared voicexn folder once access
+        // is granted, on a thread; this run keeps the copies it opened (plan
+        // 20261207_02, 2.4). Android only: the desktop's are left.
+        if cfg!(target_os = "android")
+            && let (Some(own), Some(shared)) = (
+                own_models(ctx, &args),
+                shared_models::shared_root(ctx, access),
+            )
+        {
+            shared_models::spawn_migration(own, shared, audio_config.stt.quant);
+        }
         // libmorph's data directory, on every host with a filesystem; the
         // companion's old one where there is none (the web).
         #[cfg(not(test))]

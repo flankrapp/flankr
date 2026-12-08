@@ -31,6 +31,10 @@ fn main() {
         .permission("android.permission.RECORD_AUDIO")
         // The link to flankr, over Tailscale or the LAN.
         .permission("android.permission.INTERNET")
+        // All files access, to read and keep the voice models in the shared
+        // voicexn folder (plan 20261207_02, 2.6); the app writes nothing
+        // outside it.
+        .all_files_access()
         // The launcher icon: the magenta circuit dog (icon/make_icon.py) on
         // its navy, made into every mipmap by libmorph-build 0.2.5.
         .icon(

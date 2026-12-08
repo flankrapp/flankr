@@ -87,7 +87,7 @@ env_logger = "0.11"
 # decoder opts into the terminal QR repair for `flankr pair`.
 [target.'cfg(target_os = "android")'.dependencies]
 flankr-audio = { path = "../../crates/flankr-audio", features = ["morph"] }
-libmorph = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d", default-features = false, features = ["audio", "mobile", "secure-store", "mobile-foreground-service", "mobile-system-events", "mobile-battery", "mobile-camera-qr", "mobile-clipboard", "mobile-media-request"] }
+libmorph = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d", default-features = false, features = ["audio", "mobile", "secure-store", "mobile-foreground-service", "mobile-system-events", "mobile-battery", "mobile-camera-qr", "mobile-clipboard", "mobile-media-request", "mobile-all-files-access"] }
 android_logger = "0.14"
 
 # Generates the Gradle project when building for Android; a no-op on the
