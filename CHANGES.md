@@ -6177,3 +6177,22 @@ step 3, found in its check on the Mac mini.
   It takes about 3 s with 22 folders.
 - The fix ships as the daemon 0.12.11, after 0.12.10, which the plan's
   versions table did not list; both are patches of the held 0.12.x.
+
+## 2026-12-08 02:52 EST — Tasks CLI and message times, step 3: every project's plans in one call
+
+A departure from plan 20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN,
+step 3, asked for by the owner on 2026-12-08 ("read every root's plans
+in one call and at startup"); it replaces the per-folder calls of the
+02:38 EST addendum.
+
+- The policy plugin's `overview` takes `"all_projects": true`: it lists
+  the agent panes once and reads the plans of every folder where a
+  non-shell agent runs, each from its main checkout, then sends the
+  phones the overview. `PluginCtx::for_folder` gives the context for
+  such a folder, refused where the principal may not reach the agent.
+- `tasks.list` makes that one call.
+- The daemon makes it once, 3 s after it starts, as the plugin's own
+  principal (`PluginHost::spawn_own_call`). Without the delay, the
+  plugin's file reads held up the first requests in a test daemon on
+  one thread.
+- Shipped as the daemon 0.12.12.
