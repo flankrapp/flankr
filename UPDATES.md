@@ -528,3 +528,10 @@ These changes came before the program had version numbers.
   those of projects that have finished a turn since.
 - `flankr tasks` reads every project's plans again in one pass, from
   one look at herdr, and answers faster.
+
+## 0.12.13 — 2026-12-08
+
+**Changed**
+- `flankr tasks` counts a plan as active while an agent linked to it is
+  working or was active in the last three days, not only when the plan
+  itself changed.

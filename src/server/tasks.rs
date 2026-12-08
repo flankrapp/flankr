@@ -207,7 +207,15 @@ fn project_row(
         }
         let mut acted: Option<f64> = None;
         let mut actionable = false;
+        // Its linked agents' own signals count for the plan (the 18:38
+        // EST amendment, item 1), but are the project's already.
+        let mut linked: Vec<Signal> = Vec::new();
         for link in &plan.agents {
+            if let Some(a) = by_pane(&link.pane_id).filter(|a| a.agent != "shell")
+                && let Some(f) = agent_signal(a, wall)
+            {
+                linked.push(f.signal);
+            }
             let question = by_pane(&link.pane_id)
                 .and_then(|a| a.session.as_ref())
                 .and_then(|s| s.pending_question.as_ref());
@@ -238,7 +246,8 @@ fn project_row(
         {
             own.push(Found::new(SignalKind::Task, at, true, from));
         }
-        let signals: Vec<Signal> = own.iter().map(|f| f.signal.clone()).collect();
+        let mut signals: Vec<Signal> = own.iter().map(|f| f.signal.clone()).collect();
+        signals.extend(linked);
         if tasks::score(&signals).is_some_and(|(s, _)| tasks::active(s, wall)) {
             active_plans += 1;
         }
@@ -440,6 +449,38 @@ mod tests {
         assert_eq!(by.from, "docs/design/P_PLAN.md");
         assert_eq!(list.rows[0].waiting, 1);
         assert!(build(&overview, &[], &closed, now(), false).rows.is_empty());
+    }
+
+    #[test]
+    fn a_plans_linked_agents_count_for_it() {
+        let plan = |name: &str, pane: &str| {
+            json!({
+                "path": format!("/w/a/docs/design/{name}_PLAN.md"),
+                "updated_at": ago(10 * DAY),
+                "project": {"root": "/w/a", "name": "a"},
+                "agents": [{"pane_id": pane}],
+            })
+        };
+        let overview =
+            json!({"plans": [plan("BUILT", "p1"), plan("RECENT", "p2"), plan("OLD", "p3")]});
+        let mut built = agent("p1", "/w/a");
+        built.working = true;
+        let mut recent = agent("p2", "/w/a");
+        recent.last_activity = Some(ago(DAY));
+        let mut old = agent("p3", "/w/a");
+        old.last_activity = Some(ago(4 * DAY));
+        let list = build(
+            &overview,
+            &[built, recent, old.clone()],
+            &closed,
+            now(),
+            false,
+        );
+        assert_eq!(list.rows[0].plans, 2, "{list:?}");
+        old.working = true;
+        let agents = [old];
+        let list = build(&overview, &agents, &closed, now(), false);
+        assert_eq!(list.rows[0].plans, 1, "{list:?}");
     }
 
     #[test]
