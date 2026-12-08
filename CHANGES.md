@@ -6089,3 +6089,12 @@ shared voicexn folder and moving the app's own copies there.
 The entry headed "2026-12-07 22:47 EST — Voice setting and shared models,
 step 1: departures" was written at 22:39 EST by the system clock; its
 heading's time was mistyped. Its text stands.
+
+## 2026-12-07 23:16 EST — Voice setting and shared models, step 3: the ding without a session
+
+A small departure from plan 20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN,
+step 3, to make 2.1.3 work: the ding is played by flankr-audio's
+`AudioSession`, so stopping the session while *Voice* is off would stop
+it too. flankr-audio 0.6.1 adds `Ding`, the chime on the speaker alone,
+which the companion runs in the session's place while *Voice* is off.
+The step's commits are flankr-audio first, then the companion.
