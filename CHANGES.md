@@ -6116,3 +6116,20 @@ step 3.
   change the user sees (the *Voice* row), so under FLANKR RULE 1 its
   commit bumps the version and adds the `apps/UPDATES.md` entry, and
   step 4 bumps it again for the dialog.
+
+## 2026-12-08 01:41 EST — Voice setting and shared models, step 4: the dialog's buttons and its notice
+
+Small departures from plan 20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN,
+step 4 (2.2), to make the dialog fit and work outside Settings.
+
+- The two buttons are stacked, each the dialog's width, *Enable voice
+  models* above *Not now*. Side by side, as the confirming modal draws its
+  buttons, the action's label is wider than half the dialog on a phone.
+  `Confirm::offer` (`settings/confirm.rs`) is the confirming modal with
+  the action in the accent colour and the buttons stacked; `Confirm::new`
+  is unchanged.
+- The dialog isn't part of a screen: it has its own router and modal
+  stack, as the ⋮ menu has (`src/voice_models.rs`), and takes every touch
+  while open. Its title is the first line of its text, in bold.
+- When Android's page doesn't open, the dialog is closed and the notice
+  "Couldn't open Android's settings" shows in its place, with *OK*.
