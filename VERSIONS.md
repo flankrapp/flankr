@@ -1830,3 +1830,8 @@ Voice setting and shared models, step 3
   `cpal`, `Ding::spawn_morph(Format) -> (Ding, libmorph::Source)` with
   `morph`, and `Ding::ding()`. No model loads and no microphone is
   opened.
+
+## flankr-audio 0.6.2 — 2026-12-08 (the commit tagged `flankr-audio-v0.6.2`)
+
+- libmorph 0.13.2 → 0.13.3 (compatible) for the `morph` feature, with the
+  companion app; the public audio API is unchanged.
