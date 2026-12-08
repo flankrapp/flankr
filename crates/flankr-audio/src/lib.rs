@@ -39,6 +39,7 @@ use std::sync::Arc;
 use flankr_companion::{Event, FileKeyStore};
 use libvoicexn::capture::Mic;
 use libvoicexn::config::{SttConfig, TtsConfig};
+use libvoicexn::models::{ModelRoots, NotFound};
 use libvoicexn::stt::SttWorker;
 use libvoicexn::tts::TtsWorker;
 
@@ -79,6 +80,20 @@ impl AudioConfig {
             voice: None,
             vocab_file: Some(FileKeyStore::default_dir().join("vocab.txt")),
         }
+    }
+
+    /// The models from the first complete copy of each in `roots`
+    /// (libvoicexn's `SttConfig::in_roots` and `TtsConfig::in_roots`), with
+    /// the platform's defaults and the `VOICEXN_*` overrides, as
+    /// [`new`](Self::new) gives; `vocab_file` as given, wherever the models
+    /// are (plan 20261207_02, 2.3).
+    pub fn in_roots(roots: &ModelRoots, vocab_file: Option<PathBuf>) -> Result<Self, NotFound> {
+        Ok(Self {
+            stt: SttConfig::in_roots(roots)?,
+            tts: TtsConfig::in_roots(roots)?,
+            voice: None,
+            vocab_file,
+        })
     }
 }
 
@@ -298,7 +313,60 @@ impl AudioSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libvoicexn::models::{ModelSpec, PHONON_31M_EN, STT_1B_EN_FR};
     use libvoicexn::tts::TtsRequest;
+
+    /// A complete copy of `spec` under `root` for `needed`: each file at its
+    /// size (sparse), and a voice in each of its folders.
+    fn lay_out(root: &Path, spec: &ModelSpec, needed: &[&str]) {
+        let dir = root.join(spec.name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for path in needed {
+            let f = std::fs::File::create(dir.join(path)).unwrap();
+            f.set_len(spec.file(path).unwrap().size).unwrap();
+        }
+        for sub in spec.dirs {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("Alfie.safetensors"), "v").unwrap();
+        }
+    }
+
+    /// Both models, complete, under `root`.
+    fn both(root: &Path) {
+        lay_out(root, &PHONON_31M_EN, &PHONON_31M_EN.all_files());
+        let quant = SttConfig::for_platform("").quant;
+        lay_out(root, &STT_1B_EN_FR, &STT_1B_EN_FR.needed_for(quant));
+    }
+
+    #[test]
+    fn in_roots_takes_the_first_complete_root_and_keeps_the_vocab_file() {
+        let t = tempfile::tempdir().unwrap();
+        let (shared, own) = (t.path().join("shared"), t.path().join("own"));
+        both(&own);
+        let roots = ModelRoots::default().shared(&shared).app(&own);
+        let vocab = Some(t.path().join("vocab.txt"));
+        let config = AudioConfig::in_roots(&roots, vocab.clone()).unwrap();
+        assert_eq!(config.tts.model_dir, own.join("phonon-31m-en"));
+        assert_eq!(config.stt.model_dir, own.join("stt-1b-en_fr"));
+        assert_eq!(config.vocab_file, vocab);
+        assert_eq!(config.voice, None);
+
+        both(&shared);
+        let config = AudioConfig::in_roots(&roots, None).unwrap();
+        assert_eq!(config.tts.model_dir, shared.join("phonon-31m-en"));
+        assert_eq!(config.stt.model_dir, shared.join("stt-1b-en_fr"));
+        assert_eq!(config.vocab_file, None);
+    }
+
+    #[test]
+    fn in_roots_names_the_missing_model() {
+        let t = tempfile::tempdir().unwrap();
+        lay_out(t.path(), &PHONON_31M_EN, &PHONON_31M_EN.all_files());
+        let roots = ModelRoots::default().app(t.path());
+        let missing = AudioConfig::in_roots(&roots, None).unwrap_err();
+        assert_eq!(missing.name, "stt-1b-en_fr");
+        assert_eq!(missing.tried.len(), 1);
+    }
 
     /// A session on models that are not there: the workers report the
     /// failure and stop, and the session still takes requests.

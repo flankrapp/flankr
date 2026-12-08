@@ -177,6 +177,12 @@ impl Pump {
                 }
                 out
             }
+            // libvoicexn 0.3.0: a phrase list took effect. The companion
+            // writes its list and needs no answer, so it is only logged.
+            SttEvent::Vocabulary { phrases, sequences } => {
+                log::info!("audio: vocabulary of {phrases} phrases ({sequences} sequences)");
+                Vec::new()
+            }
         }
     }
 

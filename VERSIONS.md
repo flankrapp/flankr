@@ -1806,3 +1806,16 @@ Strictly additive (a field appended to a struct):
   directory of the pane's foreground process as herdr reports it. It
   differs from `cwd` when the agent has moved, as into a worktree after
   starting in the repository. Before, it was left in `extra`.
+
+## flankr-audio 0.6.0 — 2026-12-07 (the commit tagged `flankr-audio-v0.6.0`)
+
+Voice setting and shared models, step 1
+(`docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md`).
+
+- **Breaking** under Critical Rule 5.5: libvoicexn, re-exported as
+  `flankr_audio::libvoicexn`, moves from 0.2.0 to 0.4.2, with
+  `models-verify`. Its own breaking changes: `SttRequest` is no longer
+  `Copy`, `SttEvent` gains `Vocabulary`, and the `morph` module is gone.
+- Added: `AudioConfig::in_roots(&ModelRoots, Option<PathBuf>) ->
+  Result<AudioConfig, NotFound>`, the models from the first complete copy
+  of each in the roots.

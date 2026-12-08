@@ -1,7 +1,7 @@
 ---
 title: A global Voice setting, and the voice models in the shared voicexn folder
 date: 2026-12-07
-status: Draft
+status: In implementation
 covers: "The companion's Settings gain a global *Voice* toggle; *Microphone*, *Speak coding responses*, *Speak agent (Gemini) responses* and the voice picker (renamed *Speaking voice*) depend on it, and with it off no voice models load. On Android, when the app starts or Settings is left with *Voice* on and All files access off, a dialog titled *Enable voice models* explains that the models are kept in the voicexn folder on shared storage and opens Android's All files access page. flankr-audio moves to libvoicexn 0.4.2, finds the models in the shared root before the app's own folder, and moves the app's own copies there with `models::migrate`. The app writes nothing on shared storage outside the voicexn folder."
 sources:
   - "The owner, 2026-12-07, in order: \"for apps with voice active it should confirm that the user wants to enable access to shared models\"; \"just that it should only show that dialog if voice is enabled in the app, such as in flankr in the settings screen\"; \"we should make Voice a global setting, the others depend on it. we exiting settings or starting the app with voice enabled it shows that dialog with the Enable voice models and a note about voice models being stored in a shared location\"; \"also state that app doesn't make changes to other directories, and it can just say in the voicexn directory on shared storage\"; \"yes, write them\"."
@@ -255,3 +255,10 @@ recommended, which the body already says, so nothing in it changes:
 *Speaking voice* stay in the Sound section, drawn inactive while it is
 off; a new install has *Voice* off. The status stays `Draft` until the
 commit that implements step 1 sets `In implementation`.
+
+## Amendment — 2026-12-07 22:47 EST: implementation started; the document is now immutable
+
+Implementation has started with step 1, in the commit that sets `status:
+In implementation`. This document is now immutable: it changes only on the
+owner's explicit instruction. Departures are recorded in `CHANGES.md`
+(22:47 EST).
