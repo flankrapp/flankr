@@ -6072,3 +6072,14 @@ other voice options depend on; with it on and All files access off on
 Android, an *Enable voice models* dialog at start and on leaving
 Settings; flankr-audio on libvoicexn 0.4.2, finding the models in the
 shared voicexn folder and moving the app's own copies there.
+
+## 2026-12-07 22:47 EST — Voice setting and shared models, step 1: departures
+
+`docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md`, step 1.
+- **libvoicexn is pinned at a32cc1d, not 07ffd14.** The plan named
+  07ffd14 as `v0.4.2`; the tag is on a32cc1d, the release commit, and
+  07ffd14 is libvoicexn's main two example commits later. The library is
+  the same in both.
+- **`SttEvent::Vocabulary` (libvoicexn 0.3.0) is logged, not passed on.**
+  It says a phrase list took effect; the companion writes its own list
+  and needs no answer, so `Pump::on_stt` gives no `AudioEvent` for it.
