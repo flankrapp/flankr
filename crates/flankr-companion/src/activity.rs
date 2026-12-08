@@ -158,6 +158,7 @@ mod tests {
             working: false,
             last_activity: None,
             goal: None,
+            activity_source: None,
         }
     }
 
