@@ -1080,14 +1080,15 @@ async fn list_agents(daemon: &Daemon, names: crate::core::naming::Names) -> Vec<
 }
 
 /// The plan policy plugin's `overview` answer (plan 20261207_01, 2.3
-/// item 2), asked as `conn`'s principal; `null` when the plugin is off,
-/// refuses or doesn't answer within 10 s.
-async fn policy_overview(conn: &Arc<Conn>) -> Value {
+/// item 2), asked as `conn`'s principal for `pane`, whose project's plans
+/// the plugin reads again first; `null` when the plugin is off, refuses
+/// or doesn't answer within 10 s.
+async fn policy_overview(conn: &Arc<Conn>, pane: Option<String>) -> Value {
     let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
     let tx = Mutex::new(Some(tx));
     let caller = crate::plugins::Caller {
         principal: conn.principal().clone(),
-        pane: None,
+        pane,
         lookup: Arc::new(crate::plugins::HerdrLookup::new(conn.daemon.client.clone())),
         sink: Arc::new(move |note: Notification| {
             if note.method != companion::methods::PLUGIN_RESULT {
@@ -1230,7 +1231,21 @@ async fn call(
             let p: libflankr_proto::tasks::TasksListParams = params(raw)?;
             let snap = snapshot(conn).await?;
             let agents = list_agents(daemon, daemon.names(&snap)).await;
-            let overview = policy_overview(conn).await;
+            // One pane in each folder, so the policy reads every
+            // project's plans before it answers.
+            let mut folders = std::collections::BTreeMap::new();
+            for a in agents.iter().filter(|a| a.agent != "shell") {
+                if let Some(cwd) = &a.cwd {
+                    folders.entry(cwd.clone()).or_insert(a.pane_id.clone());
+                }
+            }
+            let mut overview = Value::Null;
+            for pane in folders.into_values() {
+                overview = policy_overview(conn, Some(pane)).await;
+            }
+            if overview.is_null() {
+                overview = policy_overview(conn, None).await;
+            }
             let broker = &daemon.broker;
             ok(super::tasks::build(
                 &overview,

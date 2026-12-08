@@ -510,3 +510,11 @@ These changes came before the program had version numbers.
   daemon's answer as JSON.
 - `flankr ctl tasks.list` (params `{"all": true}` optional) gives the
   same rows.
+
+## 0.12.11 — 2026-12-08
+
+**Fixed**
+- `flankr tasks` now lists every project with plans right after the
+  daemon starts. Before, it knew only the plans of projects the phone
+  had shown since, and could say "Nothing active" while agents worked.
+  It reads each project's plans when asked, which takes a few seconds.
