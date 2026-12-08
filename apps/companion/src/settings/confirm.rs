@@ -3,6 +3,9 @@
 //! *Cancel* and the action (in red) under it. It is libcontrols' `ModalDialog`, centred, over a dimmed
 //! screen; both buttons are its close controls, so the modal stack says
 //! which one closed it, and a tap outside it or Back is *Cancel*.
+//! [`Confirm::offer`] is the same modal offering something, its action in
+//! the accent colour (the *Enable voice models* dialog, plan 20261207_02,
+//! 2.2).
 //!
 //! A remote's X keeps its modal open on *Remove* (`action_closes` false):
 //! the screen finds that tap by [`Confirm::action_rect`] and shows the
@@ -23,6 +26,13 @@ const TEXT_PT: f32 = 17.0;
 /// The buttons' height and the space between them, in points.
 const BUTTON_H: f32 = 48.0;
 const GAP: f32 = 12.0;
+
+/// The action button's colours, and whether the buttons are stacked.
+struct Style {
+    action_bg: [f32; 4],
+    action_fg: [f32; 4],
+    stacked: bool,
+}
 
 /// The modal, and its two buttons in its content router.
 pub struct Confirm {
@@ -46,13 +56,58 @@ impl Confirm {
         s: f32,
         faces: Option<Arc<Faces>>,
     ) -> Self {
+        let style = Style {
+            action_bg: theme().deny,
+            action_fg: theme().fg,
+            stacked: false,
+        };
+        Self::build(
+            viewport,
+            question,
+            (copy::CANCEL.text, action),
+            style,
+            action_closes,
+            s,
+            faces,
+        )
+    }
+
+    /// A modal offering `action` (not destroying anything): `text`
+    /// (Markdown), then `action` in the accent colour and `decline` under
+    /// it, each the modal's width, so a long action fits. Both close it.
+    pub fn offer(
+        viewport: Rect,
+        text: &str,
+        (decline, action): (&str, &str),
+        s: f32,
+        faces: Option<Arc<Faces>>,
+    ) -> Self {
+        let style = Style {
+            action_bg: theme().accent,
+            action_fg: theme().card,
+            stacked: true,
+        };
+        Self::build(viewport, text, (decline, action), style, true, s, faces)
+    }
+
+    fn build(
+        viewport: Rect,
+        question: &str,
+        (decline, action): (&str, &str),
+        style: Style,
+        action_closes: bool,
+        s: f32,
+        faces: Option<Arc<Faces>>,
+    ) -> Self {
         let pad = 2.0 * PAD * s;
         let w = (viewport.w - 2.0 * PAD * s).min(560.0 * s);
         let inner_w = w - 2.0 * pad;
         let px = TEXT_PT * s;
         let mut body = MarkdownView::new(question, 0.0, 0.0, inner_w, px, theme().text, faces);
         let text_h = body.height();
-        let h = pad + text_h + GAP * 2.0 * s + BUTTON_H * s + pad;
+        let rows = if style.stacked { 2.0 } else { 1.0 };
+        let buttons_h = rows * BUTTON_H * s + (rows - 1.0) * GAP * s;
+        let h = pad + text_h + GAP * 2.0 * s + buttons_h + pad;
         let options = ModalOptions::default();
         let mut dialog = ModalDialog::centered(viewport, [w, h], pad)
             .with_frame(PanelFrame {
@@ -68,18 +123,33 @@ impl Confirm {
         let x = frame_x + pad;
         body.move_to(x, frame_y + pad);
         let text = content.add(None, body);
+        // Side by side, *Cancel* first; or stacked, the action first.
         let by = frame_y + h - pad - BUTTON_H * s;
-        let bw = (inner_w - GAP * s) / 2.0;
-        let button = |label: &str, bx: f32, bg| {
-            Button::new(label, Rect::new(bx, by, bw, BUTTON_H * s))
+        let (cancel_rect, action_rect) = if style.stacked {
+            let top = by - BUTTON_H * s - GAP * s;
+            (
+                Rect::new(x, by, inner_w, BUTTON_H * s),
+                Rect::new(x, top, inner_w, BUTTON_H * s),
+            )
+        } else {
+            let bw = (inner_w - GAP * s) / 2.0;
+            (
+                Rect::new(x, by, bw, BUTTON_H * s),
+                Rect::new(x + bw + GAP * s, by, bw, BUTTON_H * s),
+            )
+        };
+        let button = |label: &str, rect: Rect, bg, fg| {
+            Button::new(label, rect)
                 .with_bg(bg)
-                .with_text_color(theme().fg)
+                .with_text_color(fg)
                 .with_font_size(px)
                 .with_corner_radius(10.0 * s)
         };
-        let cancel = content.add(None, button(copy::CANCEL.text, x, theme().back));
-        let action_rect = Rect::new(x + bw + GAP * s, by, bw, BUTTON_H * s);
-        let action = content.add(None, button(action, action_rect.x, theme().deny));
+        let cancel = content.add(None, button(decline, cancel_rect, theme().back, theme().fg));
+        let action = content.add(
+            None,
+            button(action, action_rect, style.action_bg, style.action_fg),
+        );
         let mut dialog = dialog.with_close_control(cancel);
         if action_closes {
             dialog = dialog.with_close_control(action);

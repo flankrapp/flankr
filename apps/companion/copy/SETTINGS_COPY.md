@@ -97,6 +97,32 @@ The two speak options, shared by the Sound rows and the volume menu
     Voice turns on speech: the microphone, and responses read aloud. It
     uses voice models on this device.
 
+# [Copy] voice_models
+
+The *Enable voice models* dialog, on Android with *Voice* on and All files
+access off: at start, and on leaving Settings
+(docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md, 2.2).
+Drawn in `src/voice_models.rs`.
+
+- title: Enable voice models
+- text: |
+    Voice models are stored in the voicexn folder on this device's shared
+    storage, so other apps that use them can share one copy. Android asks
+    you to allow access to all files for this, but the app doesn't change
+    anything outside the voicexn folder.
+
+# [Copy] voice_models_action
+
+- text: Enable voice models
+
+# [Copy] not_now
+
+- text: Not now
+
+# [Copy] voice_models_failed
+
+- text: Couldn't open Android's settings
+
 # [Copy] microphone
 
 - text: Microphone

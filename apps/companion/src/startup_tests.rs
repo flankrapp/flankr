@@ -375,3 +375,110 @@ fn a_session_gone_says_it_has_ended_and_its_button_goes_back_to_the_overview() {
     };
     assert_eq!(state.last_session().unwrap(), None);
 }
+
+// The Enable voice models dialog (plan 20261207_02, 2.2 and step 4):
+// offered at start and on leaving Settings, only with Voice on and All
+// files access missing, as libmorph's `all-files-access` verb sets it.
+
+const VOICE_ON: &str = "voice_enabled = true\n";
+const VOICE_OFF: &str = "voice_enabled = false\n";
+/// One remote, so the overview shows and not the pairing window.
+const PAIRED: [Kept; 1] = [Kept {
+    key: 1,
+    panes: &[],
+    last: None,
+}];
+
+fn offers(p: &Probe) -> usize {
+    p.log
+        .iter()
+        .filter(|l| *l == "voice models offered")
+        .count()
+}
+
+fn settings_icon(p: &Probe) -> Option<libcontrols::Rect> {
+    p.drawer
+        .title_icons
+        .iter()
+        .find(|(i, _)| i == crate::menu::SETTINGS)
+        .map(|&(_, r)| r)
+}
+
+#[test]
+fn the_voice_models_dialog_shows_at_start_with_voice_on_and_access_missing() {
+    let script = format!("all-files-access missing\nframes {SETTLE}\n");
+    let Some((p, ..)) = run(&script, VOICE_ON, &PAIRED, vec![]) else {
+        return;
+    };
+    assert_eq!(offers(&p), 1, "{:?}", p.log);
+    assert!(p.drawer.voice_models.is_some(), "open");
+}
+
+#[test]
+fn the_voice_models_dialog_is_not_offered_with_voice_off_or_on_the_desktop() {
+    let script = format!("all-files-access missing\nframes {SETTLE}\n");
+    let Some((p, ..)) = run(&script, VOICE_OFF, &PAIRED, vec![]) else {
+        return;
+    };
+    assert_eq!(offers(&p), 0, "Voice off");
+    assert!(p.drawer.voice_models.is_none());
+    // The desktop: no permission to ask for.
+    let script = format!("frames {SETTLE}\n");
+    let (p, ..) = run(&script, VOICE_ON, &PAIRED, vec![]).unwrap();
+    assert_eq!(offers(&p), 0, "not required");
+}
+
+#[test]
+fn the_voice_models_dialog_opens_android_settings_or_closes_with_not_now() {
+    let start = format!("all-files-access missing\nframes {SETTLE}\n");
+    let Some((at, ..)) = run(&start, VOICE_ON, &PAIRED, vec![]) else {
+        return;
+    };
+    let action = at.drawer.voice_models.expect("open");
+    let [x, y] = action.center();
+    // Enable voice models: Android's page (logged by the scripted run).
+    let (p, ..) = run(
+        &format!("{start}tap {x} {y}\nframes 4\n"),
+        VOICE_ON,
+        &PAIRED,
+        vec![],
+    )
+    .unwrap();
+    assert!(
+        p.log.iter().any(|l| l == "voice models Enable"),
+        "{:?}",
+        p.log
+    );
+    assert!(p.drawer.voice_models.is_none(), "closed");
+    // Back is Not now, and it isn't offered again until Settings closes.
+    let (p, ..) = run(
+        &format!("{start}key back\nframes 4\n"),
+        VOICE_ON,
+        &PAIRED,
+        vec![],
+    )
+    .unwrap();
+    assert!(
+        p.log.iter().any(|l| l == "voice models NotNow"),
+        "{:?}",
+        p.log
+    );
+    assert!(p.drawer.voice_models.is_none());
+    assert_eq!(offers(&p), 1);
+}
+
+#[test]
+fn the_voice_models_dialog_is_offered_again_on_leaving_settings() {
+    let start = format!("all-files-access missing\nframes {SETTLE}\nkey back\nframes 4\n");
+    let Some((at, ..)) = run(&start, VOICE_ON, &PAIRED, vec![]) else {
+        return;
+    };
+    let gear = settings_icon(&at).expect("the settings icon");
+    let script = format!("{start}{}frames 4\nkey back\nframes 4\n", {
+        let [x, y] = gear.center();
+        format!("tap {x} {y}\n")
+    });
+    let (p, ..) = run(&script, VOICE_ON, &PAIRED, vec![]).unwrap();
+    assert_eq!(offers(&p), 2, "{:?}", p.log);
+    assert!(p.drawer.voice_models.is_some(), "open again");
+}

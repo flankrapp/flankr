@@ -656,3 +656,13 @@ These changes came before the app had version numbers.
 - The ✕ closes the message prompt even while the microphone or *Voice*
   is off. Before, a prompt opened by holding the message button with the
   microphone off couldn't be dismissed with it.
+
+## 0.8.17 — 2026-12-08
+
+**Added**
+- On Android, with *Voice* on, the app offers to keep the voice models in
+  the voicexn folder on shared storage, so other apps that use them can
+  share one copy. *Enable voice models* opens Android's All files access
+  page; when you come back with it on, the voices load from there. It
+  asks again at start and when you leave Settings until access is on, and
+  never while *Voice* is off.

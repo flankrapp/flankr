@@ -98,6 +98,7 @@ pub mod terminal_keys;
 pub mod theme;
 pub mod titlebar;
 pub mod ui;
+pub mod voice_models;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -175,7 +176,7 @@ enum Shown {
 }
 
 /// The desktop's command line (Android has none).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Args {
     models: Option<PathBuf>,
     quant: Option<SttQuant>,
@@ -552,6 +553,16 @@ pub struct App {
     /// The agent menu's **All agents…** modal (the subagents plan's
     /// 2026-10-29 03:11 EDT amendment, item 2).
     agents_modal: crate::agent::agents_modal::AgentsModal,
+    /// The *Enable voice models* dialog (plan 20261207_02, 2.2).
+    voice_models: voice_models::VoiceModelsDialog,
+    /// The dialog is to be offered at the next update, if it holds: at
+    /// start, and when Settings closes (2.2, item 1).
+    voice_models_due: bool,
+    /// All files access as last read, so a change seen on resume finds
+    /// the models again (2.2, item 4).
+    access: AllFilesAccess,
+    /// The command line, for finding the models again.
+    args: Args,
     /// The built-in preview (plan 20261028_05, step 8), the GPU quad of
     /// its image, and what the daemon offers of binary transfers.
     preview: preview::Preview,
@@ -976,6 +987,13 @@ impl App {
         if !self.capture_ready || self.voice_running() == Some(self.settings.voice_enabled) {
             return;
         }
+        self.reopen_morph_audio(ctx);
+    }
+
+    /// Stops what runs on libmorph's streams and starts what the settings
+    /// ask for, on the current models.
+    #[cfg(target_os = "android")]
+    fn reopen_morph_audio(&mut self, ctx: &mut MorphContext) {
         self.stop_audio();
         if let (Some(sink), _) = self.audio_ids {
             ctx.audio().remove_sink(sink);
@@ -1008,6 +1026,92 @@ impl App {
             }
         }
     }
+
+    /// The *Enable voice models* dialog when it is due and holds (plan
+    /// 20261207_02, 2.2, item 1): *Voice* on and access `Missing`, with
+    /// the first screen up and neither Settings nor pairing shown.
+    fn offer_voice_models(&mut self, ctx: &MorphContext) {
+        if !self.voice_models_due
+            || self.layout.w <= 0.0
+            || self.settings_screen.is_some()
+            || self.pairing()
+        {
+            return;
+        }
+        self.voice_models_due = false;
+        self.access = shared_models::access(ctx);
+        if voice_models::offered(self.settings.voice_enabled, self.access) {
+            log::info!("voice models: offering shared storage");
+            #[cfg(test)]
+            probe::record("voice models offered".into());
+            let faces = Some(std::sync::Arc::clone(&self.faces));
+            self.voice_models.offer(&self.layout, faces);
+        }
+    }
+
+    /// The dialog's choice (2.2, items 3 and 5): *Enable voice models*
+    /// opens Android's All files access page, or says it couldn't; *Not
+    /// now* leaves things as they are.
+    fn voice_models_chosen(&mut self, ctx: &mut MorphContext) {
+        let choice = self.voice_models.take_choice();
+        #[cfg(test)]
+        if let Some(choice) = choice {
+            probe::record(format!("voice models {choice:?}"));
+        }
+        match choice {
+            Some(voice_models::Choice::Enable) => {
+                log::info!("voice models: opening Android's All files access page");
+                if let Err(e) = ctx.open_all_files_access_settings() {
+                    log::error!("voice models: All files access page: {e}");
+                    let faces = Some(std::sync::Arc::clone(&self.faces));
+                    self.voice_models.failed(&self.layout, faces);
+                }
+            }
+            Some(voice_models::Choice::NotNow) => log::info!("voice models: not now"),
+            None => {}
+        }
+    }
+
+    /// All files access as it is now (2.2, item 4): newly `Granted`, the
+    /// models are looked for again, the session restarts on them, and the
+    /// app's own copies move to the shared folder.
+    fn follow_access(&mut self, ctx: &mut MorphContext) {
+        let access = shared_models::access(ctx);
+        if access == self.access {
+            return;
+        }
+        log::info!(
+            "models: all files access {:?} (was {:?})",
+            access,
+            self.access
+        );
+        self.access = access;
+        if access != AllFilesAccess::Granted {
+            return;
+        }
+        self.audio_config = audio_config(ctx, &self.args, access);
+        if cfg!(target_os = "android")
+            && let (Some(own), Some(shared)) = (
+                own_models(ctx, &self.args),
+                shared_models::shared_root(ctx, access),
+            )
+        {
+            shared_models::spawn_migration(own, shared, self.audio_config.stt.quant);
+        }
+        self.restart_voice(ctx);
+    }
+
+    /// The voice session started again on the current models, if it runs.
+    #[cfg(target_os = "android")]
+    fn restart_voice(&mut self, ctx: &mut MorphContext) {
+        if self.voice_running() == Some(true) {
+            self.reopen_morph_audio(ctx);
+        }
+    }
+
+    /// The desktop has no All files access to grant: nothing restarts.
+    #[cfg(not(target_os = "android"))]
+    fn restart_voice(&mut self, _ctx: &mut MorphContext) {}
 
     /// Whether the voice session (`Some(true)`) or the ding alone
     /// (`Some(false)`) runs; `None` for neither.
@@ -3526,6 +3630,7 @@ impl App {
         if self.settings_screen.take().is_some() {
             log::info!("settings: closed");
             self.overview.invalidate();
+            self.voice_models_due = true;
         }
     }
 
@@ -4627,6 +4732,12 @@ impl App {
             self.hold_touch(&touch);
             return;
         }
+        // The Enable voice models dialog takes every touch while open.
+        if self.voice_models.is_open() {
+            self.voice_models
+                .touch(touch.id, touch.phase, touch.x, touch.y);
+            return;
+        }
         // The ⋮ menu, then a plugin's modal, take every touch while open
         // (plan 20261028_04, decisions 3.6 and 3.7).
         if self.menu.is_open() {
@@ -4942,6 +5053,10 @@ impl App {
     /// into the focused field (desktop): Enter pairs, Escape clears.
     fn key(&mut self, key: Key) -> KeyStatus {
         let back = matches!(key, Key::Back | Key::Escape);
+        // Back on the Enable voice models dialog is Not now.
+        if back && self.voice_models.back() {
+            return KeyStatus::Handled;
+        }
         // Back closes the ⋮ menu, then a plugin's modal.
         if back && self.menu.back() {
             return KeyStatus::Handled;
@@ -5481,6 +5596,8 @@ impl MorphApp for App {
         if let Some(screen) = &mut self.settings_screen {
             screen.refresh_battery();
         }
+        // Back from Android's All files access page, perhaps.
+        self.follow_access(ctx);
         // A pairing pushed while the add mode was open.
         if self.pairing.adding {
             self.read_pair_file();
@@ -5799,6 +5916,10 @@ impl MorphApp for App {
             plugins: Plugins::builtin(),
             plugin_modal: Default::default(),
             agents_modal: Default::default(),
+            voice_models: Default::default(),
+            voice_models_due: true,
+            access,
+            args: args.clone(),
             preview: preview::Preview::new(Some(std::sync::Arc::clone(&faces))),
             image_quad: None,
             blob: None,
@@ -5921,6 +6042,7 @@ impl MorphApp for App {
         }
         self.sync_service();
         self.sync_voice(ctx);
+        self.offer_voice_models(ctx);
         // Hold the frame: libmorph renders as fast as presentation allows,
         // and the CPU and GPU heat the phone.
         let now = Instant::now();
@@ -6108,6 +6230,7 @@ impl MorphApp for App {
     /// link it tapped opens.
     fn on_touch(&mut self, ctx: &mut MorphContext, touch: Touch) {
         self.touch(touch);
+        self.voice_models_chosen(ctx);
         self.serve_clipboard(ctx);
         self.serve_media(ctx);
         // Links tapped in the settings' copy and the agent view.
@@ -6126,6 +6249,7 @@ impl MorphApp for App {
     /// Typing into the focused field (desktop): Enter pairs, Escape clears.
     fn on_key(&mut self, ctx: &mut MorphContext, key: Key) -> KeyStatus {
         let status = self.key(key);
+        self.voice_models_chosen(ctx);
         self.run_camera(ctx);
         status
     }
@@ -6242,7 +6366,8 @@ impl MorphApp for App {
         let overlay_changed = self.plugins.take_dirty()
             | self.menu.take_dirty()
             | self.preview.take_dirty()
-            | self.agents_modal.take_dirty();
+            | self.agents_modal.take_dirty()
+            | self.voice_models.take_dirty();
         // Another screen drew over the list: the one shown now draws it all.
         if self.shown != Some(shown) || cards_changed || overlay_changed {
             self.shown = Some(shown);
@@ -6335,6 +6460,7 @@ impl MorphApp for App {
                     .draw(&lines, &layout, &draw, &mut self.list);
             }
             self.menu.draw(&mut self.list, &draw);
+            self.voice_models.draw(&mut self.list, &draw);
         }
         let (w, h) = frame.size;
         let s = ctx.scale_factor();
@@ -6677,6 +6803,8 @@ pub(crate) mod probe {
         /// The All agents… modal, while open: its rows' sessions and
         /// rects, and its ✕.
         pub agents_modal: Option<crate::agent::agents_modal::Targets>,
+        /// The Enable voice models dialog's action button, while open.
+        pub voice_models: Option<Rect>,
         /// The *While you spoke* card's text, and its ✕ on the screen
         /// shown while it shows (plan 20261023_02, the 2026-10-30 15:10
         /// EDT amendment).
@@ -6913,6 +7041,7 @@ pub(crate) mod probe {
                 })
                 .unwrap_or_default(),
             agents_modal: app.agents_modal.targets(&app.agents_lines(), &app.layout),
+            voice_models: app.voice_models.action_rect(),
             catch_up: app.catch_up.clone(),
             catch_up_x: match &app.agent {
                 Some(agent) => agent.rect_of(crate::agent::AgentHit::CatchUpDismiss),
