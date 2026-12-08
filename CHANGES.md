@@ -6098,3 +6098,21 @@ step 3, to make 2.1.3 work: the ding is played by flankr-audio's
 it too. flankr-audio 0.6.1 adds `Ding`, the chime on the speaker alone,
 which the companion runs in the session's place while *Voice* is off.
 The step's commits are flankr-audio first, then the companion.
+
+## 2026-12-08 01:16 EST — Voice setting and shared models, step 3: the microphone released, and the app's version
+
+Two small departures from plan 20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN,
+step 3.
+
+- Releasing the microphone with *Voice* off needs libmorph 0.13.3
+  (`Audio::pause_capture` and `resume_capture`, its capture pause plan),
+  which the plan doesn't name: dropping the session left Android's
+  capture open and the indicator on. The companion moves to libmorph
+  0.13.3 and libmorph-build 0.5.9 (both on libmobile 0.5.11), and
+  flankr-audio to 0.6.2 for the same libmorph. On Android the companion
+  pauses capture when it runs the ding alone, and resumes it before
+  starting the session.
+- The plan bumps the app's version in step 4. Step 3 already makes a
+  change the user sees (the *Voice* row), so under FLANKR RULE 1 its
+  commit bumps the version and adds the `apps/UPDATES.md` entry, and
+  step 4 bumps it again for the dialog.
