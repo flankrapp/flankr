@@ -806,8 +806,12 @@ struct Listed {
     children: Vec<common::ChildInfo>,
     /// The transcript ends in a tool call with no result yet.
     open_call: bool,
-    /// When the session (or a subagent's transcript) was last written.
+    /// When the session (or a subagent's transcript) was last written,
+    /// which says whether a turn is live.
     written: Option<SystemTime>,
+    /// The session's last activity, from its last message or, with none
+    /// known, its newest write (plan 20261207_01, 2.1 item 4).
+    last: Option<(SystemTime, crate::sessions::TimeSource)>,
     /// The session's goal, as read so far.
     goal: Option<String>,
 }
@@ -839,9 +843,10 @@ fn agent_session(daemon: &Daemon, pane: &agents::AgentRef, now: SystemTime) -> L
                 .latest_spoken(&peeked.located.path, line)
         })
         .and_then(|spoken| crate::sessions::turn::summary_line(&spoken));
-    let written = activity
+    let last = activity
         .idle_ms
-        .map(|ms| now - std::time::Duration::from_millis(ms));
+        .map(|ms| now - std::time::Duration::from_millis(ms))
+        .zip(activity.source);
     // Claude Code's goal (the active tasks overview plan, 2.1 item 2).
     let goal = (pane.agent == "claude")
         .then(|| {
@@ -853,7 +858,8 @@ fn agent_session(daemon: &Daemon, pane: &agents::AgentRef, now: SystemTime) -> L
         .map(|g| crate::sessions::cut(&crate::sessions::redact::redact(&g), common::TURN_TEXT_MAX));
     Listed {
         open_call: peeked.open_call,
-        written,
+        written: activity.written,
+        last,
         goal,
         session: Some(common::AgentSessionInfo {
             session_id: peeked.located.session_id,
@@ -925,17 +931,19 @@ async fn read_timers(
     out
 }
 
-/// An agent's `working` and `last_activity` (the active tasks overview
-/// plan, 2.2 items 1, 2 and 4): working while herdr says so and its timer
-/// advanced, or with no timer while its transcript has a tool call open
-/// or was written within 60 s; last active when its timer last advanced
-/// or its session was last written, whichever is later.
+/// An agent's `working`, `last_activity` and `activity_source` (the active
+/// tasks overview plan, 2.2 items 1, 2 and 4; plan 20261207_01, 2.1 items
+/// 4 to 6): working while herdr says so and its timer advanced, or with
+/// no timer while its transcript has a tool call open or was written
+/// within 60 s; last active when its timer last advanced (`timer`) or at
+/// its session's last message (`message`, else `file`), whichever is
+/// later.
 fn agent_working(
     a: &agents::AgentRef,
     listed: &Listed,
     timer: Option<&(crate::sessions::working::Timer, Option<SystemTime>)>,
     now: SystemTime,
-) -> (bool, Option<String>) {
+) -> (bool, Option<String>, Option<&'static str>) {
     use crate::sessions::working::{Timer, pane_working, rfc3339};
     let (verdict, advanced) = timer.copied().unwrap_or((Timer::Unknown, None));
     let herdr_working = a.status == libherdr::protocol::AgentStatus::Working;
@@ -946,8 +954,17 @@ fn agent_working(
         listed.written,
         now,
     );
-    let last = advanced.max(listed.written).map(rfc3339);
-    (working, last)
+    let session = listed.last.map(|(t, source)| (t, source.as_str()));
+    let last = match (advanced, session) {
+        (Some(timer), Some((t, _))) if timer > t => Some((timer, "timer")),
+        (Some(timer), None) => Some((timer, "timer")),
+        (_, session) => session,
+    };
+    (
+        working,
+        last.map(|(t, _)| rfc3339(t)),
+        last.map(|(_, source)| source),
+    )
 }
 
 pub(super) async fn snapshot(conn: &Conn) -> Result<Value, ErrorObject> {
@@ -1114,7 +1131,7 @@ async fn call(
                 .map(|named| {
                     let a = named.agent;
                     let listed = agent_session(daemon, &a, now);
-                    let (working, last_activity) =
+                    let (working, last_activity, activity_source) =
                         agent_working(&a, &listed, timers.get(&a.pane_id), now);
                     let worktree = a
                         .workspace_id
@@ -1158,6 +1175,7 @@ async fn call(
                         working,
                         last_activity,
                         goal: listed.goal,
+                        activity_source: activity_source.map(str::to_string),
                     }
                 })
                 .collect();
@@ -2204,11 +2222,12 @@ mod tests {
         let old = now - Duration::from_secs(600);
         let quiet = Listed {
             written: Some(old),
+            last: Some((old, crate::sessions::TimeSource::Message)),
             ..Listed::default()
         };
         let advanced = now - Duration::from_secs(2);
         let busy = pane(AgentStatus::Working);
-        let (w, last) = agent_working(
+        let (w, last, source) = agent_working(
             &busy,
             &quiet,
             Some(&(Timer::Advancing, Some(advanced))),
@@ -2216,11 +2235,32 @@ mod tests {
         );
         assert!(w, "the timer advanced");
         assert_eq!(last, Some(crate::sessions::working::rfc3339(advanced)));
-        let (w, _) = agent_working(&busy, &quiet, Some(&(Timer::Stalled, Some(advanced))), now);
+        assert_eq!(source, Some("timer"));
+        let (w, ..) = agent_working(&busy, &quiet, Some(&(Timer::Stalled, Some(advanced))), now);
         assert!(!w, "the timer stood still");
-        let (w, last) = agent_working(&busy, &quiet, None, now);
+        let (w, last, source) = agent_working(&busy, &quiet, None, now);
         assert!(!w, "no timer, no open call, written 10 minutes ago");
         assert_eq!(last, Some(crate::sessions::working::rfc3339(old)));
+        assert_eq!(source, Some("message"));
+        // Written a second ago, its last message 10 minutes ago: working
+        // follows the write, the last activity the message.
+        let appended = Listed {
+            written: Some(now - Duration::from_secs(1)),
+            last: Some((old, crate::sessions::TimeSource::Message)),
+            ..Listed::default()
+        };
+        let (w, last, _) = agent_working(&busy, &appended, None, now);
+        assert!(w, "written within 60 s");
+        assert_eq!(last, Some(crate::sessions::working::rfc3339(old)));
+        // An older timer than the message: the message.
+        let (_, last, source) = agent_working(
+            &busy,
+            &quiet,
+            Some(&(Timer::Stalled, Some(old - Duration::from_secs(60)))),
+            now,
+        );
+        assert_eq!(last, Some(crate::sessions::working::rfc3339(old)));
+        assert_eq!(source, Some("message"));
         let open = Listed {
             open_call: true,
             ..Listed::default()
@@ -2234,6 +2274,7 @@ mod tests {
             None,
             "nothing known"
         );
+        assert_eq!(agent_working(&busy, &open, None, now).2, None);
         let idle = pane(AgentStatus::Idle);
         assert!(!agent_working(&idle, &open, Some(&(Timer::Advancing, None)), now).0);
     }

@@ -1630,10 +1630,14 @@ async fn agents_list_gives_the_idle_age_and_the_running_subagents() {
     age_file(&session, Duration::from_secs(120));
     let mut c = Client::unix(&env.socket, "flankr.companion").await;
     let p1 = listed_p1(&c.call("agents.list", json!({})).await);
-    // No subagents: none running, the age from the session file.
+    // No subagents: none running. The age is from the session's last
+    // message, not from its file written 120 s ago (plan 20261207_01,
+    // 2.1 items 1 and 4).
     assert_eq!(p1["subagents_running"], 0, "{p1}");
+    let last = p1["last_activity"].clone();
+    assert_eq!(p1["activity_source"], "message", "{p1}");
     let idle = p1["idle_ms"].as_u64().unwrap();
-    assert!((120_000..120_000 + 5_000).contains(&idle), "{p1}");
+    assert!(idle > 86_400_000, "{p1}");
     // No summary is known, and none is asked for.
     assert!(p1.get("summary").is_none(), "{p1}");
 
@@ -1653,9 +1657,10 @@ async fn agents_list_gives_the_idle_age_and_the_running_subagents() {
     }
     let p1 = listed_p1(&c.call("agents.list", json!({})).await);
     assert_eq!(p1["subagents_running"], 1, "{p1}");
-    // The age from the newest file, the finished subagent's.
-    let idle = p1["idle_ms"].as_u64().unwrap();
-    assert!((1_000..1_000 + 5_000).contains(&idle), "{p1}");
+    // The subagents' messages are older than the session's last one, so
+    // their recent writes don't make the agent active.
+    assert_eq!(p1["last_activity"], last, "{p1}");
+    assert_eq!(p1["activity_source"], "message", "{p1}");
 }
 
 #[tokio::test]

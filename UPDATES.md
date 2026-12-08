@@ -484,3 +484,13 @@ These changes came before the program had version numbers.
   worktrees is now reported on that worktree, from the folder herdr gives
   for the pane's foreground process. Before, it was reported on the
   repository's main checkout.
+
+## 0.12.9 — 2026-12-08
+
+**Fixed**
+- An agent's last activity is now the time of its last message (or its
+  subagents' last message), not when its session file was last written.
+  Records Claude Code appends to every session at once no longer make
+  every agent look active at that moment. `flankr ctl agents.list`
+  shows where each time came from as `activity_source`: `timer`,
+  `message` or `file`.

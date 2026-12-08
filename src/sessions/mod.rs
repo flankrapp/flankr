@@ -324,30 +324,63 @@ pub struct Subagents {
     pub newest: Option<SystemTime>,
 }
 
+/// Where a session's last activity time came from
+/// (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md, 2.1 item
+/// 6): `AgentInfo::activity_source`, `"timer"` aside, which the pane gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeSource {
+    /// The last user or assistant message.
+    Message,
+    /// A file's modification time.
+    File,
+}
+
+impl TimeSource {
+    /// The word `AgentInfo::activity_source` carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TimeSource::Message => "message",
+            TimeSource::File => "file",
+        }
+    }
+}
+
 /// A session's activity as `agents.list` reports it (plan 20261028_03,
 /// 3.12): `AgentInfo::idle_ms` and `AgentInfo::subagents_running`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Activity {
-    /// Milliseconds from the newest write of the session or of any of its
-    /// subagents to `now`; 0 for a write after `now`.
+    /// Milliseconds from the session's last message (or, with none
+    /// known, its newest write or any of its subagents') to `now`; 0 for
+    /// a time after `now` (plan 20261207_01, 2.1 item 4).
     pub idle_ms: Option<u64>,
     pub subagents_running: Option<u32>,
+    /// The newest write of the session or of any of its subagents, which
+    /// still says whether a turn is live (2.1 item 5).
+    pub written: Option<SystemTime>,
+    /// Where `idle_ms` is measured from; `None` when it is.
+    pub source: Option<TimeSource>,
 }
 
 /// The activity of the session `at`, read by `reader`, as of `now`.
 pub fn activity(reader: &dyn SessionReader, at: &Located, now: SystemTime) -> Activity {
     let subagents = reader.subagents(at, now);
-    let newest = reader
+    let written = reader
         .modified(at)
         .into_iter()
         .chain(subagents.and_then(|s| s.newest))
         .max();
+    let last = match reader.last_message(at) {
+        Some(t) => Some((t, TimeSource::Message)),
+        None => written.map(|t| (t, TimeSource::File)),
+    };
     Activity {
-        idle_ms: newest.map(|t| {
+        idle_ms: last.map(|(t, _)| {
             let age = now.duration_since(t).unwrap_or_default();
             u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
         }),
         subagents_running: subagents.map(|s| s.running),
+        written,
+        source: last.map(|(_, source)| source),
     }
 }
 
@@ -367,6 +400,14 @@ pub trait SessionReader: Send + Sync {
     /// When the session last changed, for [`Located::quiet`].
     fn modified(&self, at: &Located) -> Option<SystemTime> {
         at.modified()
+    }
+
+    /// When the session's last user or assistant message was, in its file
+    /// or its subagents' (plan 20261207_01, 2.1 items 1 to 3); `None` when
+    /// none is known, so [`activity`] measures from the newest write. Only
+    /// Claude Code's reader reads one.
+    fn last_message(&self, _at: &Located) -> Option<SystemTime> {
+        None
     }
 
     /// The session's subagents as of `now`, for the drawer's activity

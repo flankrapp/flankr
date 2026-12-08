@@ -55,6 +55,21 @@ const LAST_UUID_MAX: u64 = 1024 * 1024;
 /// copies (item 4).
 const COPIES_MAX: u64 = 64 * 1024 * 1024;
 
+/// How much of a transcript's end is read, a block at a time, for its
+/// last message's time (plan 20261207_01, 2.1 item 2).
+const MESSAGE_BLOCK: u64 = 64 * 1024;
+const MESSAGE_MAX: u64 = 1024 * 1024;
+/// The most files whose last message's time is remembered.
+const MESSAGES_MAX: usize = 1024;
+
+/// A file's last message's time as last read: at its modification time
+/// and length then.
+struct LastMessage {
+    modified: SystemTime,
+    len: u64,
+    at: Option<SystemTime>,
+}
+
 /// A file's link as last read: at its length then, and when.
 struct Probe {
     len: u64,
@@ -69,6 +84,8 @@ pub struct ClaudeCode {
     probes: Mutex<HashMap<PathBuf, Probe>>,
     /// [`PROBE_GAP`] in milliseconds; less in tests.
     probe_gap_ms: AtomicU64,
+    /// Each transcript's last message's time as last read.
+    messages: Mutex<HashMap<PathBuf, LastMessage>>,
 }
 
 impl ClaudeCode {
@@ -78,7 +95,28 @@ impl ClaudeCode {
             projects,
             probes: Mutex::new(HashMap::new()),
             probe_gap_ms: AtomicU64::new(PROBE_GAP.as_millis() as u64),
+            messages: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The last message's time in the transcript at `path`, read again
+    /// only once its modification time or length has changed.
+    fn file_last_message(&self, path: &Path) -> Option<SystemTime> {
+        let meta = std::fs::metadata(path).ok()?;
+        let (modified, len) = (meta.modified().ok()?, meta.len());
+        if let Some(m) = self.messages.lock().unwrap().get(path)
+            && m.modified == modified
+            && m.len == len
+        {
+            return m.at;
+        }
+        let at = last_message_at(path, len);
+        let mut messages = self.messages.lock().unwrap();
+        if messages.len() >= MESSAGES_MAX {
+            messages.clear();
+        }
+        messages.insert(path.to_path_buf(), LastMessage { modified, len, at });
+        at
     }
 
     /// Check a changed file for its link at most every `gap`.
@@ -566,6 +604,28 @@ impl SessionReader for ClaudeCode {
         children_at(at, SystemTime::now())
     }
 
+    /// The newest user or assistant entry's `timestamp` in the session's
+    /// file and its subagents' transcripts (plan 20261207_01, 2.1 item 1):
+    /// metadata appended later (`tools-used`, `derived-from`, `system`) is
+    /// no activity.
+    fn last_message(&self, at: &Located) -> Option<SystemTime> {
+        let dir = subagents_dir(&at.path);
+        let subagents = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("agent-") && n.ends_with(".jsonl"))
+            });
+        std::iter::once(at.path.clone())
+            .chain(subagents)
+            .filter_map(|p| self.file_last_message(&p))
+            .max()
+    }
+
     /// From `<session dir>/subagents/agent-<id>.jsonl` and its
     /// `agent-<id>.meta.json` (the subagents plan, sources): running when
     /// the meta does not say `finished` and the transcript was written
@@ -598,6 +658,58 @@ impl SessionReader for ClaudeCode {
         }
         Some(found)
     }
+}
+
+/// The time of the last user or assistant entry in the transcript at
+/// `path`, `len` bytes long: read from its end, [`MESSAGE_BLOCK`] at a
+/// time, through at most [`MESSAGE_MAX`], whole lines only. `None` when
+/// there is none in that much.
+fn last_message_at(path: &Path, len: u64) -> Option<SystemTime> {
+    let mut file = File::open(path).ok()?;
+    let floor = len.saturating_sub(MESSAGE_MAX);
+    let mut pos = len;
+    // What follows `pos` that is not yet a whole line's start.
+    let mut carry: Vec<u8> = Vec::new();
+    while pos > floor {
+        let start = pos.saturating_sub(MESSAGE_BLOCK).max(floor);
+        let mut block = vec![0; (pos - start) as usize];
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut block).ok()?;
+        block.extend_from_slice(&carry);
+        pos = start;
+        // The first piece may be the end of a line that starts earlier;
+        // it is kept for the next block, unless this is the start.
+        let (head, lines) = match block.iter().position(|&b| b == b'\n') {
+            Some(i) if pos > 0 => (block[..i].to_vec(), &block[i + 1..]),
+            _ => (Vec::new(), &block[..]),
+        };
+        for line in lines.split(|&b| b == b'\n').rev() {
+            if let Some(t) = message_time(line) {
+                return Some(t);
+            }
+        }
+        carry = head;
+    }
+    None
+}
+
+/// A user or assistant entry's `timestamp`, from one JSONL line.
+fn message_time(line: &[u8]) -> Option<SystemTime> {
+    // Most lines are neither; skip them without parsing.
+    let text = std::str::from_utf8(line).ok()?;
+    if !text.contains("\"timestamp\"") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    let kind = v.get("type").and_then(Value::as_str)?;
+    if !matches!(kind, "user" | "assistant") {
+        return None;
+    }
+    let secs = v
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(super::children::rfc3339_secs)?;
+    Some(std::time::UNIX_EPOCH + Duration::from_secs(secs))
 }
 
 /// The subagents' directory of the session file at `path`:
@@ -1516,7 +1628,7 @@ mod tests {
         assert_eq!(r.subagents(&at, now), Some(Subagents::default()));
         let activity = crate::sessions::activity(&r, &at, now);
         assert_eq!(activity.subagents_running, Some(0));
-        assert_eq!(activity.idle_ms, Some(600_000), "{activity:?}");
+        assert_eq!(activity.written, Some(now - secs(600)), "{activity:?}");
 
         let subs = dir
             .path()
@@ -1548,14 +1660,141 @@ mod tests {
         assert_eq!(found.newest, Some(now - secs(2)));
         let activity = crate::sessions::activity(&r, &at, now);
         assert_eq!(activity.subagents_running, Some(2));
-        // The idle age is from the newest file, a subagent's.
-        assert_eq!(activity.idle_ms, Some(2_000), "{activity:?}");
+        // The newest write is a subagent's; their transcripts hold no
+        // message, so the idle age is still from the session's last one.
+        assert_eq!(activity.written, Some(now - secs(2)), "{activity:?}");
+        assert_eq!(activity.source, Some(crate::sessions::TimeSource::Message));
         // At the edge: a1, written exactly SUBAGENT_LIVE ago, still counts.
         assert_eq!(r.subagents(&at, now + secs(55)).unwrap().running, 1);
         assert_eq!(r.subagents(&at, now + secs(56)).unwrap().running, 0);
-        // A write after `now` is no time ago.
-        let earlier = now - secs(10);
-        assert_eq!(crate::sessions::activity(&r, &at, earlier).idle_ms, Some(0));
+        // A message after `now` is no time ago.
+        let before = std::time::UNIX_EPOCH + secs(1_767_348_000);
+        assert_eq!(crate::sessions::activity(&r, &at, before).idle_ms, Some(0));
+    }
+
+    /// The fixture session copied to a temporary directory, its file
+    /// written `age` ago, with `more` appended.
+    fn session_with(more: &str, age: std::time::Duration) -> (tempfile::TempDir, Located) {
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir
+            .path()
+            .join("00000000-0000-4000-8000-0000000000a1.jsonl");
+        let mut text = std::fs::read_to_string(fixture("claude_basic.jsonl")).unwrap();
+        text.push_str(more);
+        std::fs::write(&session, text).unwrap();
+        touch(&session, SystemTime::now() - age);
+        let at = Located {
+            path: session,
+            session_id: None,
+            matched: Matched::Id,
+            earlier: Vec::new(),
+        };
+        (dir, at)
+    }
+
+    /// The fixture's last assistant entry, 2026-01-02T10:01:30Z.
+    const LAST_ASSISTANT: u64 = 1_767_348_090;
+
+    #[test]
+    fn metadata_appended_later_is_no_activity() {
+        // Plan 20261207_01, step 2: a session ending in `tools-used` and
+        // `derived-from` records, written just now.
+        let more = concat!(
+            r#"{"type":"tools-used","timestamp":"2026-12-02T08:36:11.000Z","tools":["Bash"]}"#,
+            "\n",
+            r#"{"type":"derived-from","timestamp":"2026-12-02T08:36:11.000Z","from":"x"}"#,
+            "\n",
+        );
+        let (_dir, at) = session_with(more, std::time::Duration::ZERO);
+        let r = reader();
+        let last = std::time::UNIX_EPOCH + std::time::Duration::from_secs(LAST_ASSISTANT);
+        assert_eq!(r.last_message(&at), Some(last));
+        let now = SystemTime::now();
+        let activity = crate::sessions::activity(&r, &at, now);
+        assert_eq!(activity.source, Some(crate::sessions::TimeSource::Message));
+        let idle = now.duration_since(last).unwrap().as_millis() as u64;
+        assert_eq!(activity.idle_ms, Some(idle));
+        // The write still counts for whether a turn is live.
+        assert!(activity.written.unwrap().elapsed().unwrap().as_secs() < 5);
+    }
+
+    #[test]
+    fn no_message_in_the_last_mebibyte_is_the_file_time() {
+        let padding = format!(
+            "{}\n",
+            serde_json::json!({"type": "system", "timestamp": "2026-12-02T08:36:11.000Z",
+                "content": "x".repeat(1000)})
+        )
+        .repeat(1100);
+        let (_dir, at) = session_with(&padding, std::time::Duration::from_secs(600));
+        let r = reader();
+        assert_eq!(r.last_message(&at), None);
+        let now = SystemTime::now();
+        let activity = crate::sessions::activity(&r, &at, now);
+        assert_eq!(activity.source, Some(crate::sessions::TimeSource::File));
+        let idle = activity.idle_ms.unwrap();
+        assert!((600_000..605_000).contains(&idle), "{idle}");
+    }
+
+    #[test]
+    fn a_line_across_blocks_is_read_whole() {
+        // An assistant entry longer than a block, then a block's worth of
+        // metadata: the entry starts in one block and ends in the next.
+        let long = serde_json::json!({"type": "assistant", "timestamp": "2026-12-01T00:00:00.000Z",
+            "message": {"role": "assistant", "content": "y".repeat(100_000)}});
+        let meta = serde_json::json!({"type": "system", "content": "z".repeat(500)});
+        let more = format!("{long}\n{}", format!("{meta}\n").repeat(150));
+        let (_dir, at) = session_with(&more, std::time::Duration::ZERO);
+        let at_secs = super::super::children::rfc3339_secs("2026-12-01T00:00:00Z").unwrap();
+        assert_eq!(
+            reader().last_message(&at),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at_secs))
+        );
+    }
+
+    #[test]
+    fn a_subagents_newer_message_wins() {
+        let (dir, at) = session_with("", std::time::Duration::ZERO);
+        let subs = dir
+            .path()
+            .join("00000000-0000-4000-8000-0000000000a1")
+            .join("subagents");
+        std::fs::create_dir_all(&subs).unwrap();
+        let line = |ts: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "assistant", "timestamp": ts,
+                    "message": {"role": "assistant", "content": "done"}})
+            )
+        };
+        std::fs::write(
+            subs.join("agent-a1.jsonl"),
+            line("2026-01-02T11:00:00.000Z"),
+        )
+        .unwrap();
+        // Older than the session's: not it.
+        std::fs::write(
+            subs.join("agent-b2.jsonl"),
+            line("2026-01-02T09:00:00.000Z"),
+        )
+        .unwrap();
+        let r = reader();
+        let newer = super::super::children::rfc3339_secs("2026-01-02T11:00:00Z").unwrap();
+        assert_eq!(
+            r.last_message(&at),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(newer))
+        );
+        // Cached until a file changes, then read again.
+        std::fs::write(
+            subs.join("agent-a1.jsonl"),
+            line("2026-01-02T12:00:00.000Z"),
+        )
+        .unwrap();
+        let later = super::super::children::rfc3339_secs("2026-01-02T12:00:00Z").unwrap();
+        assert_eq!(
+            r.last_message(&at),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(later))
+        );
     }
 
     /// The fixture session with two subagents: one finished with its
