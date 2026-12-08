@@ -1,7 +1,7 @@
 ---
 title: "`flankr tasks`, the Active tasks order on the command line with JSON output, one shared score, and last activity read from the last message"
 date: 2026-12-07
-status: Draft
+status: In implementation
 covers:
   - "Last activity read from a session's last message, not from its
     file's modification time, so records appended to every session at
@@ -374,3 +374,10 @@ follows, and replaces what it names.
    project and a plan just over three days old aren't listed and that a
    new signal brings each back. Its **Done when:** adds: projects and
    plans older than three days don't appear.
+
+## Amendment — 2026-12-08 01:59 EST: implementation started; the document is now immutable
+
+Implementation has started with step 1, libflankr_proto 0.5.19, in the
+commit that sets `status: In implementation`. This document is now
+immutable: it changes only on the owner's explicit instruction.
+Departures are recorded in `CHANGES.md`.

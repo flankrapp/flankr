@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "libflankr_proto"
-version = "0.5.18"
+version = "0.5.19"
 dependencies = [
  "bip39",
  "blake2",

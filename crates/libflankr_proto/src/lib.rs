@@ -9,7 +9,8 @@
 //! * `flankr.companion`: conversational turns for the phone (plan 02).
 //!
 //! The methods both share are in [`common`]; the companion's own are in
-//! [`companion`]. This crate depends on serde
+//! [`companion`]. The Active tasks score and `tasks.list` are in
+//! [`tasks`]. This crate depends on serde
 //! alone, so clients can use it without flankr.
 //!
 //! The `link` feature adds [`link`], the encrypted transport (Noise over
@@ -22,5 +23,6 @@ pub mod companion;
 pub mod envelope;
 #[cfg(feature = "link-core")]
 pub mod link;
+pub mod tasks;
 
 pub use envelope::{ErrorObject, Id, Incoming, Notification, Request, Response};

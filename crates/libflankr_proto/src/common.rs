@@ -270,6 +270,14 @@ pub struct AgentInfo {
     /// is set, for other agents, and from an older daemon (2.1 item 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// Where `last_activity` came from
+    /// (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md, 2.1
+    /// item 6): `"timer"`, the pane's timer advanced last; `"message"`,
+    /// the session's last user or assistant message; `"file"`, the session
+    /// file's modification time. Absent when `last_activity` is, and from
+    /// an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_source: Option<String>,
 }
 
 /// A herdr worktree, as [`AgentInfo::worktree`] carries it: the fields
@@ -2825,6 +2833,7 @@ mod tests {
                 working: true,
                 last_activity: Some("2026-11-14T20:00:02Z".to_string()),
                 goal: Some("build the plan 20261114_01".to_string()),
+                activity_source: Some("timer".to_string()),
             }],
             focus: Some(FocusInfo {
                 pane_id: "w2:pZ".to_string(),
@@ -3953,5 +3962,32 @@ mod tests {
             ..c
         };
         round_trip(c);
+    }
+
+    #[test]
+    fn an_agent_without_activity_source_still_parses() {
+        // An older daemon's agent: no `activity_source`.
+        let agent: AgentInfo = serde_json::from_value(json!({
+            "pane_id": "p1", "agent": "claude", "status": "idle", "focused": false,
+            "last_activity": "2026-12-02T08:36:11Z"
+        }))
+        .unwrap();
+        assert_eq!(agent.activity_source, None);
+        assert!(
+            serde_json::to_value(&agent)
+                .unwrap()
+                .get("activity_source")
+                .is_none(),
+            "left off the wire"
+        );
+        let with = AgentInfo {
+            activity_source: Some("message".to_string()),
+            ..agent
+        };
+        round_trip(with.clone());
+        assert_eq!(
+            serde_json::to_value(&with).unwrap()["activity_source"],
+            "message"
+        );
     }
 }

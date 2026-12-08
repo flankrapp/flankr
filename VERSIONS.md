@@ -1835,3 +1835,21 @@ Voice setting and shared models, step 3
 
 - libmorph 0.13.2 → 0.13.3 (compatible) for the `morph` feature, with the
   companion app; the public audio API is unchanged.
+
+## libflankr_proto 0.5.19 — 2026-12-08 (the commit tagged `libflankr_proto-v0.5.19`)
+
+The tasks CLI and message times plan, step 1
+(`docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md`). Additive,
+a patch:
+
+- **Added** the module `tasks`: the Active tasks score shared by the app
+  and the daemon. `PRIORITY_BOOST_SECS` (a day) and `PLAN_FRESH_SECS`
+  (three days); `SignalKind` (`Working`, `LastActivity`, `PlanUpdated`,
+  `Asked`, `Task`; non-exhaustive) and `Signal`, with `Signal::score`;
+  `score(&[Signal]) -> Option<(f64, usize)>`, the newest signal after the
+  boost and which one gave it; `active(score, now)`, within three days.
+  And `tasks.list`'s wire types: `TasksListParams` (`all`), `TasksList`,
+  `TaskRow` and `SignalRow`.
+- **Added** `AgentInfo::activity_source`, optional and appended: where
+  `last_activity` came from, `"timer"`, `"message"` or `"file"`. Absent
+  from an older daemon.
