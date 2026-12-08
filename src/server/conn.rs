@@ -1011,6 +1011,113 @@ pub(super) fn resolve_target(
         .map_err(resolve_error)
 }
 
+/// The agents `agents.list` returns, for the agents `names` resolved.
+async fn list_agents(daemon: &Daemon, names: crate::core::naming::Names) -> Vec<common::AgentInfo> {
+    let now = SystemTime::now();
+    // Each agent's herdr worktree (plan 20261112_03, the 21:58 EST
+    // amendment, item 4).
+    let workspaces: std::collections::BTreeSet<String> = names
+        .agents
+        .iter()
+        .filter_map(|n| n.agent.workspace_id.clone())
+        .collect();
+    let trees = daemon.worktrees.of(&daemon.client, workspaces).await;
+    let timers = read_timers(daemon, &names.agents, now).await;
+    names
+        .agents
+        .into_iter()
+        .map(|named| {
+            let a = named.agent;
+            let listed = agent_session(daemon, &a, now);
+            let (working, last_activity, activity_source) =
+                agent_working(&a, &listed, timers.get(&a.pane_id), now);
+            let worktree = a
+                .workspace_id
+                .as_ref()
+                .and_then(|ws| trees.get(ws))
+                .and_then(|list| {
+                    super::worktrees::worktree_of_pane(
+                        list,
+                        a.foreground_cwd.as_deref(),
+                        a.cwd.as_deref(),
+                    )
+                });
+            common::AgentInfo {
+                session: listed.session,
+                turn: listed.turn,
+                idle_ms: listed.idle_ms,
+                subagents_running: listed.subagents_running,
+                summary: listed.summary,
+                children: listed.children,
+                status: wire_status(&a.status),
+                pane_id: a.pane_id,
+                name: Some(named.shown),
+                spoken: Some(named.spoken),
+                agent: a.agent,
+                // The project as named (`[naming] project_from`:
+                // the directory by default), not herdr's raw label.
+                project: named
+                    .project
+                    .as_ref()
+                    .map(|p| p.shown.clone())
+                    .or(a.project),
+                cwd: a.cwd,
+                workspace_id: a.workspace_id,
+                tab_id: a.tab_id,
+                tab_label: a.tab_label,
+                tab_number: a.tab_number,
+                focused: a.focused,
+                workspace_label: a.workspace_label,
+                workspace_number: a.workspace_number,
+                worktree,
+                working,
+                last_activity,
+                goal: listed.goal,
+                activity_source: activity_source.map(str::to_string),
+            }
+        })
+        .collect()
+}
+
+/// The plan policy plugin's `overview` answer (plan 20261207_01, 2.3
+/// item 2), asked as `conn`'s principal; `null` when the plugin is off,
+/// refuses or doesn't answer within 10 s.
+async fn policy_overview(conn: &Arc<Conn>) -> Value {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
+    let tx = Mutex::new(Some(tx));
+    let caller = crate::plugins::Caller {
+        principal: conn.principal().clone(),
+        pane: None,
+        lookup: Arc::new(crate::plugins::HerdrLookup::new(conn.daemon.client.clone())),
+        sink: Arc::new(move |note: Notification| {
+            if note.method != companion::methods::PLUGIN_RESULT {
+                return;
+            }
+            let result = note.params.get("result").cloned().unwrap_or(Value::Null);
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(result);
+            }
+        }),
+        answered: None,
+    };
+    let call = companion::PluginCall {
+        ns: crate::plugins::policy::NS.to_string(),
+        id: Some(0),
+        method: "overview".to_string(),
+        params: serde_json::json!({}),
+        session: None,
+    };
+    if let Err(e) = conn.daemon.plugins.call(call, caller, &conn.plugin_calls) {
+        log::info!("tasks.list: no policy overview ({})", e.message);
+        return Value::Null;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(Value::Null)
+}
+
 /// A companion that has asked nothing but pings for this long is taken as
 /// asleep (see `Conn::asleep`).
 pub(super) const ASLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1115,71 +1222,23 @@ async fn call(
             if conn.is_companion() {
                 *conn.focus.lock().unwrap() = focus.clone();
             }
-            let now = SystemTime::now();
-            // Each agent's herdr worktree (plan 20261112_03, the 21:58 EST
-            // amendment, item 4).
-            let workspaces: std::collections::BTreeSet<String> = names
-                .agents
-                .iter()
-                .filter_map(|n| n.agent.workspace_id.clone())
-                .collect();
-            let trees = daemon.worktrees.of(&daemon.client, workspaces).await;
-            let timers = read_timers(daemon, &names.agents, now).await;
-            let agents = names
-                .agents
-                .into_iter()
-                .map(|named| {
-                    let a = named.agent;
-                    let listed = agent_session(daemon, &a, now);
-                    let (working, last_activity, activity_source) =
-                        agent_working(&a, &listed, timers.get(&a.pane_id), now);
-                    let worktree = a
-                        .workspace_id
-                        .as_ref()
-                        .and_then(|ws| trees.get(ws))
-                        .and_then(|list| {
-                            super::worktrees::worktree_of_pane(
-                                list,
-                                a.foreground_cwd.as_deref(),
-                                a.cwd.as_deref(),
-                            )
-                        });
-                    common::AgentInfo {
-                        session: listed.session,
-                        turn: listed.turn,
-                        idle_ms: listed.idle_ms,
-                        subagents_running: listed.subagents_running,
-                        summary: listed.summary,
-                        children: listed.children,
-                        status: wire_status(&a.status),
-                        pane_id: a.pane_id,
-                        name: Some(named.shown),
-                        spoken: Some(named.spoken),
-                        agent: a.agent,
-                        // The project as named (`[naming] project_from`:
-                        // the directory by default), not herdr's raw label.
-                        project: named
-                            .project
-                            .as_ref()
-                            .map(|p| p.shown.clone())
-                            .or(a.project),
-                        cwd: a.cwd,
-                        workspace_id: a.workspace_id,
-                        tab_id: a.tab_id,
-                        tab_label: a.tab_label,
-                        tab_number: a.tab_number,
-                        focused: a.focused,
-                        workspace_label: a.workspace_label,
-                        workspace_number: a.workspace_number,
-                        worktree,
-                        working,
-                        last_activity,
-                        goal: listed.goal,
-                        activity_source: activity_source.map(str::to_string),
-                    }
-                })
-                .collect();
+            let agents = list_agents(daemon, names).await;
             ok(common::AgentsListResult { agents, focus })
+        }
+        // Plan 20261207_01, 2.3: the local socket's harness clients only.
+        super::tasks::TASKS_LIST if !conn.is_companion() => {
+            let p: libflankr_proto::tasks::TasksListParams = params(raw)?;
+            let snap = snapshot(conn).await?;
+            let agents = list_agents(daemon, daemon.names(&snap)).await;
+            let overview = policy_overview(conn).await;
+            let broker = &daemon.broker;
+            ok(super::tasks::build(
+                &overview,
+                &agents,
+                &|id| broker.pending(id).is_some(),
+                SystemTime::now(),
+                p.all,
+            ))
         }
         methods::AGENTS_READ => {
             let p: common::AgentsReadParams = params(raw)?;

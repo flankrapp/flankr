@@ -494,3 +494,19 @@ These changes came before the program had version numbers.
   every agent look active at that moment. `flankr ctl agents.list`
   shows where each time came from as `activity_source`: `timer`,
   `message` or `file`.
+
+## 0.12.10 — 2026-12-08
+
+**Added**
+- `flankr tasks` lists the projects active in the last 3 days, newest
+  first, as the phone's Active tasks orders them: how long ago, what
+  placed each one there ("working", "last message", "plan updated",
+  "asked (+1d)", "task"), where that came from, and how many agents,
+  active plans and waiting questions it has. A time taken from a file
+  rather than a message reads "file written". With nothing active it
+  says "Nothing active in the last 3 days."
+- `flankr tasks --all` adds, under a line of dashes, the older projects
+  and the folders where an agent runs with no plan. `--json` prints the
+  daemon's answer as JSON.
+- `flankr ctl tasks.list` (params `{"all": true}` optional) gives the
+  same rows.

@@ -19,6 +19,7 @@
 //!             [--bind <addr:port>]...
 //! flankr session tail [--listen <flankr.sock>] [--pane <id or name>] [--follow]
 //!                     [--entries N] [--history N] [--outline] [--from N] [--to N]
+//! flankr tasks [--listen <flankr.sock>] [--all] [--json]
 //! flankr prompt [--use general_agent] [--agent <name>] [--prompts <ADDITIONAL_PROMPTS.md>]
 //!               [--config <file>] [--transport <name> | --remote <user@host> |
 //!                --socket <herdr.sock> | --mock]
@@ -55,6 +56,9 @@ struct AppArgs {
     /// `SUGGESTIONS.md` (plan 20261027_06, decision 1).
     suggestions: Option<String>,
     follow: bool,
+    /// `tasks`'s options.
+    all: bool,
+    json: bool,
     /// `ctl`'s client label.
     client: Option<String>,
     /// `ctl`'s `handle` param (`confirm.status --handle "…"`).
@@ -111,6 +115,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> AppArgs {
         prompts: None,
         suggestions: None,
         follow: false,
+        all: false,
+        json: false,
         client: None,
         handle: None,
         positional: Vec::new(),
@@ -149,6 +155,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> AppArgs {
             "--prompts" => parsed.prompts = args.next(),
             "--suggestions" => parsed.suggestions = args.next(),
             "--follow" => parsed.follow = true,
+            "--all" => parsed.all = true,
+            "--json" => parsed.json = true,
             "--client" => parsed.client = args.next(),
             "--handle" => parsed.handle = args.next(),
             "--name" => parsed.name = args.next(),
@@ -770,6 +778,16 @@ async fn ctl(args: AppArgs) -> Result<i32, Box<dyn std::error::Error>> {
     .await?)
 }
 
+/// `flankr tasks` (plan 20261207_01, 2.4).
+async fn tasks(args: AppArgs) -> Result<i32, Box<dyn std::error::Error>> {
+    if !args.positional.is_empty() {
+        return Err("usage: flankr tasks [--listen <flankr.sock>] [--all] [--json]".into());
+    }
+    let config = flankr::config::AppConfig::load_or_default(args.config.as_deref().map(Path::new));
+    let socket = daemon_socket(&args, &config);
+    Ok(flankr::tasks_cmd::run(&socket, args.all, args.json).await?)
+}
+
 /// `flankr session tail` (plan 20261023_03, section 8): read-only.
 async fn session(args: AppArgs) -> Result<i32, Box<dyn std::error::Error>> {
     const USAGE: &str = "usage: flankr session tail [--listen <socket>] [--pane <id or name>] [--follow] [--entries N] [--history N] [--outline] [--from N] [--to N]";
@@ -855,6 +873,9 @@ flankr pair [--foreground] [--listen <flankr.sock>] [--name <name>] [--protocols
   a daemon pair starts gets its --vpn, --bind and other server flags.
 flankr session tail [--listen <flankr.sock>] [--pane <id or name>] [--follow]
                     [--entries N] [--history N] [--outline] [--from N] [--to N]
+flankr tasks [--listen <flankr.sock>] [--all] [--json]
+  the active projects (last 3 days), newest first, and what placed each;
+  --all adds the older ones and folders with no plan; --json prints tasks.list.
 flankr prompt [--use general_agent] [--agent <name>] [--prompts <ADDITIONAL_PROMPTS.md>]
               [--config <file>] [--transport <name> | --remote <user@host> |
                --socket <herdr.sock> | --mock]
@@ -943,7 +964,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let command = match argv.first().map(String::as_str) {
         Some("serve") | Some("server") | Some("ctl") | Some("pair") | Some("session")
-        | Some("prompt") | Some("service") => argv.remove(0),
+        | Some("prompt") | Some("service") | Some("tasks") => argv.remove(0),
         _ => "serve".to_string(),
     };
     if command == "server" {
@@ -1002,6 +1023,9 @@ async fn run(
     }
     if command == "ctl" {
         std::process::exit(ctl(args).await?);
+    }
+    if command == "tasks" {
+        std::process::exit(tasks(args).await?);
     }
     if command == "pair" {
         std::process::exit(pair(args).await?);

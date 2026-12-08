@@ -20,6 +20,7 @@ pub mod service;
 pub mod sessions;
 pub mod suggestions;
 pub mod tail;
+pub mod tasks_cmd;
 pub mod transport;
 pub mod watch;
 pub mod watch_files;

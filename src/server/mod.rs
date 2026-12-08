@@ -14,6 +14,7 @@ pub mod link;
 pub mod policy;
 pub mod speech;
 mod subscriptions;
+pub mod tasks;
 pub mod terminal;
 mod watcher;
 pub mod worktrees;
