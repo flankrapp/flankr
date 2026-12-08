@@ -483,6 +483,26 @@ mod tests {
         assert_eq!(list.rows[0].plans, 1, "{list:?}");
     }
 
+    /// The tasks CLI plan's step 4 cross-check: the order the app's
+    /// Active tasks test expects for the same shared fixture.
+    #[test]
+    fn the_shared_fixture_is_in_its_order() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/tasks_order.json")).unwrap();
+        let agents: Vec<AgentInfo> = serde_json::from_value(fixture["agents"].clone()).unwrap();
+        let wall = secs(fixture["wall"].as_str().unwrap()).unwrap() as u64;
+        let now = UNIX_EPOCH + Duration::from_secs(wall);
+        let list = build(&fixture["overview"], &agents, &closed, now, false);
+        let roots: Vec<&str> = list.rows.iter().map(|r| r.root.as_str()).collect();
+        let order: Vec<&str> = fixture["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        assert_eq!(roots, order, "{list:?}");
+    }
+
     #[test]
     fn nothing_known_is_an_empty_list() {
         let list = build(&Value::Null, &[], &closed, now(), true);

@@ -1,0 +1,39 @@
+{
+  "about": "One overview and one agents list, at one wall clock, for the tasks CLI plan's step 4 cross-check: the daemon's tasks.list and the app's Active tasks list these projects in this order (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md, 2.2 and step 4).",
+  "wall": "2026-11-14T20:01:00Z",
+  "order": ["/r/busy", "/r/idle", "/r/recent", "/r/task", "/r/alpha", "/r/beta"],
+  "overview": {
+    "plans": [
+      {"path": "/r/stale/docs/design/STALE_PLAN.md", "title": "Stale", "status": "Draft",
+       "updated_at": "2026-11-05T10:00:00Z",
+       "project": {"root": "/r/stale", "name": "stale"}, "agents": []},
+      {"path": "/r/beta/docs/design/BETA_PLAN.md", "title": "Beta", "status": "Draft",
+       "updated_at": "2026-11-12T12:00:00Z",
+       "project": {"root": "/r/beta", "name": "beta"}, "agents": []},
+      {"path": "/r/alpha/docs/design/ALPHA_PLAN.md", "title": "Alpha", "status": "Draft",
+       "updated_at": "2026-11-12T12:00:00Z",
+       "project": {"root": "/r/alpha", "name": "alpha"}, "agents": []},
+      {"path": "/r/task/docs/design/TASK_PLAN.md", "title": "Task", "status": "In implementation",
+       "task": true, "updated_at": "2026-11-12T00:00:00Z",
+       "project": {"root": "/r/task", "name": "task"}, "agents": []},
+      {"path": "/r/recent/docs/design/RECENT_PLAN.md", "title": "Recent", "status": "Draft",
+       "updated_at": "2026-11-14T10:00:00Z",
+       "project": {"root": "/r/recent", "name": "recent"}, "agents": []},
+      {"path": "/r/idle/docs/design/IDLE_PLAN.md", "title": "Idle", "status": "In implementation",
+       "updated_at": "2026-11-01T10:00:00Z",
+       "project": {"root": "/r/idle", "name": "idle"},
+       "agents": [{"pane_id": "i1", "linked_by": "pinned"}]},
+      {"path": "/r/busy/docs/design/BUSY_PLAN.md", "title": "Busy", "status": "In implementation",
+       "updated_at": "2026-11-01T10:00:00Z",
+       "project": {"root": "/r/busy", "name": "busy"}, "agents": []}
+    ]
+  },
+  "agents": [
+    {"pane_id": "b1", "agent": "claude", "status": "working", "focused": false,
+     "cwd": "/r/busy/src", "working": true, "last_activity": "2026-11-01T00:00:00Z"},
+    {"pane_id": "i1", "agent": "claude", "status": "idle", "focused": false,
+     "cwd": "/r/idle", "last_activity": "2026-11-14T12:00:00Z"},
+    {"pane_id": "s1", "agent": "shell", "status": "idle", "focused": false,
+     "cwd": "/r/stale"}
+  ]
+}
