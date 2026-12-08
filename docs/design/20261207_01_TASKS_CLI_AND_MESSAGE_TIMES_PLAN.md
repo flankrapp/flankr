@@ -381,3 +381,40 @@ Implementation has started with step 1, libflankr_proto 0.5.19, in the
 commit that sets `status: In implementation`. This document is now
 immutable: it changes only on the owner's explicit instruction.
 Departures are recorded in `CHANGES.md`.
+
+## Amendment — 2026-12-08 18:38 EST: a plan being built ranks first; plans otherwise keep their place
+
+The owner asked for this on 2026-12-08: "a plan being worked on (has an
+active agent working on it) ranks higher, but not being actively built
+doesn't mean it should be ranked lower or excluded", and approved it
+("yes, write the amendment and continue step 4"). It replaces item 2 of
+the 2026-12-08 01:57 EST amendment ("Plans are filtered the same way").
+
+1. **A plan's own signals include its linked agents** (replaces 01:57
+   item 2's list of a plan's signals). A plan's own score is the
+   newest of its `PlanUpdated` signal, the `Asked` and `Task` signals
+   that belong to it, with their boost, and each of its linked agents'
+   own signal as 2.2 gives it: `Working` at the present while the agent
+   is working, else its `LastActivity`. Signals only add; a plan with
+   no linked agent, or one whose agents are idle, is scored on the rest
+   as before and is not lowered for it.
+2. **A plan being built is shown first** (adds 2.5). Within a listed
+   project, the plans with a linked agent working now come first; the
+   others keep the order they have without this amendment. Being worked
+   on only raises a plan; it never moves the others below where they
+   would otherwise be.
+3. **What hides a plan** (replaces 01:57 item 2's "Older plans in an
+   active project are not shown"). A plan in a listed project is hidden
+   only when its own score (item 1) is not active: none of its signals
+   is within three days, counting the one-day boost. A new signal brings
+   it back.
+4. **`flankr tasks` counts plans the same way** (adds to 01:57 item 3).
+   A row's `plans` counts the project's plans whose own score, as item
+   1 gives it, is active.
+5. **Versions** (adds to 01:57 item 4's table): the daemon also goes
+   from 0.12.12 to 0.12.13, a patch (held), for item 4. The app stays
+   at 0.8.18, which carries items 1 to 3.
+6. **Step 4** (adds to it, beside 01:57 item 6): tests that a plan with
+   a working agent is shown first, that a plan with no agent and a
+   recent signal keeps its place, and that a plan with no signal in
+   three days is hidden and comes back after a new one.
