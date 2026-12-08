@@ -6163,3 +6163,17 @@ step 3.
   found", as for the other harness-only methods.
 - The text output's "from" column gives the pane id for an agent's
   signal, as `SignalRow::from` carries it, not the agent's name.
+
+## 2026-12-08 02:38 EST — Tasks CLI and message times, step 3: one more departure
+
+A departure from plan 20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN,
+step 3, found in its check on the Mac mini.
+
+- `tasks.list` asks the policy plugin's `overview` once for a pane in
+  each folder where a non-shell agent runs, so the plugin reads every
+  project's plans first; the last answer is used. Asked once with no
+  pane, a freshly started daemon's overview held only the plans it had
+  read since (one project), and `flankr tasks` said nothing was active.
+  It takes about 3 s with 22 folders.
+- The fix ships as the daemon 0.12.11, after 0.12.10, which the plan's
+  versions table did not list; both are patches of the held 0.12.x.
