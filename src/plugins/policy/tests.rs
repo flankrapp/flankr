@@ -1514,3 +1514,65 @@ async fn the_overview_drops_a_plan_whose_file_is_gone() {
     assert!(row(&o, PLAN_PATH).is_none(), "gone: {o}");
     assert!(row(&o, WIDGET_PATH).is_some(), "new: {o}");
 }
+
+/// Plan 20261207_01 (CHANGES.md, 2026-12-08): `overview` with
+/// `all_projects`, asked with no focused pane, reads the plans of every
+/// folder where a non-shell agent runs, and sends the phones the overview.
+#[tokio::test]
+async fn overview_with_all_projects_reads_every_agents_folder() {
+    let e = env();
+    let other = tempfile::tempdir().unwrap();
+    let other_root = other.path().join("other");
+    std::fs::create_dir_all(other_root.join("docs/design")).unwrap();
+    std::fs::write(
+        other_root.join("docs/design/20261207_01_ELSEWHERE_PLAN.md"),
+        "---\ntitle: Elsewhere\nstatus: Draft\n---\n",
+    )
+    .unwrap();
+    let other_root = std::fs::canonicalize(other_root).unwrap();
+    let in_folder = |id: &str, agent: &str, cwd: &Path| overview::AgentPane {
+        cwd: Some(cwd.display().to_string()),
+        ..pane(id, agent)
+    };
+    let fake = Arc::new(Fake {
+        state: e.fake.state.clone(),
+        panes: vec![
+            in_folder("w1:p1", "claude", &e.root),
+            in_folder("w2:p1", "codex", &other_root),
+            // A shell's folder is not read.
+            in_folder("w2:p2", "shell", Path::new("/nonexistent")),
+        ],
+        ..Fake::default()
+    });
+    let policy = PlanPolicy::with_services(fake.clone());
+    let c = PluginCtx::build(CtxParts {
+        ns: NS,
+        principal: owner(),
+        pane: None,
+        lookup: Arc::new(FakeLookup(Vec::new())),
+        read: patterns(&["*.md", "docs/**/*.md"]),
+        plugin_read: patterns(&READ),
+        commands: Commands::default(),
+        config: on(),
+        notifier: None,
+    })
+    .await;
+    // With no pane and no flag, nothing is read.
+    let o = policy.call("overview", json!({}), &c).await.unwrap();
+    assert_eq!(o["plans"], json!([]));
+    let o = policy
+        .call("overview", json!({"all_projects": true}), &c)
+        .await
+        .unwrap();
+    let mut names: Vec<&str> = o["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["project"]["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names, ["other", "proj"], "{o}");
+    tokio::time::sleep(overview::COALESCE + std::time::Duration::from_millis(200)).await;
+    assert_eq!(fake.notes("overview").len(), 1);
+}

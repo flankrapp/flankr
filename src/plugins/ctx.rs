@@ -145,6 +145,49 @@ impl PluginCtx {
         }
     }
 
+    /// This context for the folder of the agent in `pane_id`, whatever
+    /// this one is focused on (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md,
+    /// the CHANGES.md addendum of 2026-12-08 on reading every project's
+    /// plans): the same reads, commands and principal, refused when the
+    /// principal may not reach `agent` or `folder` can't be read.
+    pub(crate) fn for_folder(
+        &self,
+        pane_id: &str,
+        agent: &str,
+        folder: &str,
+    ) -> Result<PluginCtx, PluginError> {
+        if !self.principal.may_reach(agent) {
+            return Err(PluginError::new(
+                codes::PROJECT_UNAVAILABLE,
+                format!("This device may not reach the agent in pane {pane_id}."),
+            ));
+        }
+        let root = std::fs::canonicalize(folder).map_err(|e| {
+            PluginError::new(
+                codes::PROJECT_UNAVAILABLE,
+                format!("The project's folder {folder} cannot be read: {e}"),
+            )
+        })?;
+        Ok(PluginCtx {
+            ns: self.ns,
+            principal: self.principal.clone(),
+            project: Ok(Project {
+                name: root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                root,
+                agent: agent.to_string(),
+                pane_id: pane_id.to_string(),
+            }),
+            read: self.read.clone(),
+            plugin_read: self.plugin_read.clone(),
+            commands: self.commands.clone(),
+            config: self.config.clone(),
+            notifier: self.notifier.clone(),
+        })
+    }
+
     /// This context for another folder of the same project: the main
     /// checkout `git worktree list` gives for a pane in one of its
     /// worktrees (plan 20261112_02, 2.8 item 2). The same reads, commands

@@ -689,6 +689,57 @@ impl PluginHost {
         });
     }
 
+    /// Calls `method` with `params` on the enabled plugin `ns` as the
+    /// plugin's own principal, with no focused project, and drops the
+    /// answer: work a plugin does for the daemon, such as reading every
+    /// project's plans at the start. Needs a tokio runtime.
+    pub fn spawn_own_call(self: &Arc<Self>, ns: &str, method: &'static str, params: Value) {
+        let Some(entry) = self.entry(ns) else {
+            return;
+        };
+        let Some((table, read, on)) = self.settings_of(entry) else {
+            return;
+        };
+        let plugin = Arc::clone(&entry.plugin);
+        let ns = plugin.ns();
+        let weak = Arc::downgrade(self);
+        let notifier: ctx::Notifier = Arc::new(move |method: &str, params: Value| {
+            if let Some(host) = weak.upgrade() {
+                host.broadcast(ns, method, params);
+            }
+        });
+        let parts = CtxParts {
+            ns,
+            principal: Principal {
+                id: format!("plugin:{}", super::short_name(ns)),
+                agents: None,
+                can_approve: false,
+            },
+            pane: None,
+            lookup: Arc::new(ctx::FixedLookup {
+                pane_id: String::new(),
+                agent: String::new(),
+                folder: String::new(),
+            }),
+            read,
+            plugin_read: entry.read.clone(),
+            commands: Commands {
+                on,
+                env: self.env.clone(),
+            },
+            config: table,
+            notifier: Some(notifier),
+        };
+        tokio::spawn(async move {
+            let ctx = PluginCtx::build(parts).await;
+            match tokio::time::timeout(CALL_TIMEOUT, plugin.call(method, params, &ctx)).await {
+                Ok(Ok(_)) => log::info!("plugin {ns}: {method} done"),
+                Ok(Err(e)) => log::info!("plugin {ns}: {method}: {}", e.message),
+                Err(_) => log::info!("plugin {ns}: {method} timed out"),
+            }
+        });
+    }
+
     fn card_summary(self: &Arc<Self>, event: Arc<super::CardSummaryEvent>) {
         let Some(cwd) = event.pane.cwd.clone() else {
             return;

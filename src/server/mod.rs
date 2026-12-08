@@ -69,6 +69,9 @@ pub enum CoreEvent {
 }
 
 /// Everything a connection needs, shared by all of them.
+/// How long after the start every project's plans are read.
+const STARTUP_PLANS_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub struct Daemon {
     pub client: HerdrClient,
     pub agents: Vec<AgentConfig>,
@@ -243,6 +246,23 @@ impl Daemon {
         daemon
             .plugins
             .spawn_card_summaries(daemon.hub.card_summaries());
+        // Every project's plans read once, soon after the start, so the
+        // overview the phones and `tasks.list` get is whole (plan
+        // 20261207_01; CHANGES.md, 2026-12-08). The delay leaves the
+        // first connections and herdr's first answers unhindered.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let plugins = Arc::downgrade(&daemon.plugins);
+            handle.spawn(async move {
+                tokio::time::sleep(STARTUP_PLANS_DELAY).await;
+                if let Some(plugins) = plugins.upgrade() {
+                    plugins.spawn_own_call(
+                        crate::plugins::policy::NS,
+                        "overview",
+                        serde_json::json!({"all_projects": true}),
+                    );
+                }
+            });
+        }
         // `[llm.uses.card_summaries]`: each new Finished card summarised
         // once, while card summaries are available.
         daemon

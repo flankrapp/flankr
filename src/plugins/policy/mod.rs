@@ -658,7 +658,7 @@ impl Plugin for PlanPolicy {
     ) -> Result<Value, PluginError> {
         match method {
             "state" => Ok(self.state_json()),
-            "overview" => self.overview_call(ctx).await,
+            "overview" => self.overview_call(ctx, &params).await,
             "pause" => {
                 need_approver(ctx, method)?;
                 let Some(paused) = params.get("paused").and_then(Value::as_bool) else {
@@ -771,6 +771,21 @@ impl Plugin for PlanPolicy {
     }
 }
 
+impl PlanPolicy {
+    /// The plans of `ctx`'s project, read again from its main checkout,
+    /// in place of what was kept of them (plan 20261116_02, 2.3 item 4).
+    async fn read_plans(&self, ctx: &PluginCtx) {
+        let checkout = worktree::checkout(ctx).await;
+        let ctx = checkout.main.as_ref().unwrap_or(ctx);
+        if let Ok(root) = root_of(ctx)
+            && let Ok(plans) = plans::list(ctx).await
+        {
+            let mut state = self.state.lock().unwrap();
+            replace_plans(&mut state.plans_seen, &root, &plans);
+        }
+    }
+}
+
 /// `root`'s plans in `seen` replaced by `plans`, as just read: the
 /// project's plans that are gone go, other projects' stay (plan
 /// 20261116_02, 2.3 item 4).
@@ -813,19 +828,34 @@ impl PlanPolicy {
     /// read again, in place of what was kept of them, so a plan whose file
     /// is gone has no row (plan 20261116_02, 2.3 item 4); then the view's
     /// body.
-    async fn overview_call(&self, ctx: &PluginCtx) -> Result<Value, PluginError> {
-        let checkout = worktree::checkout(ctx).await;
-        let ctx = checkout.main.as_ref().unwrap_or(ctx);
-        if let Ok(root) = root_of(ctx)
-            && let Ok(plans) = plans::list(ctx).await
-        {
-            let mut state = self.state.lock().unwrap();
-            replace_plans(&mut state.plans_seen, &root, &plans);
-        }
+    ///
+    /// With `"all_projects": true`, the plans of every folder where a
+    /// non-shell agent runs are read again first, each from its main
+    /// checkout, and the phones are sent the overview (plan 20261207_01;
+    /// CHANGES.md, 2026-12-08: `tasks.list` and the daemon's start).
+    async fn overview_call(&self, ctx: &PluginCtx, params: &Value) -> Result<Value, PluginError> {
         let panes = match &self.services {
             Some(s) => s.agent_panes().await,
             None => Vec::new(),
         };
+        if params.get("all_projects").and_then(Value::as_bool) == Some(true) {
+            let mut seen = std::collections::BTreeSet::new();
+            for pane in panes.iter().filter(|p| p.agent != "shell") {
+                let Some(cwd) = pane.cwd.as_deref() else {
+                    continue;
+                };
+                if !seen.insert(cwd.to_string()) {
+                    continue;
+                }
+                match ctx.for_folder(&pane.pane_id, &pane.agent, cwd) {
+                    Ok(folder) => self.read_plans(&folder).await,
+                    Err(e) => log::debug!("[policy] {cwd}: {}", e.message),
+                }
+            }
+            self.touched();
+        } else {
+            self.read_plans(ctx).await;
+        }
         let tasks = self.store().map(|s| s.load()).unwrap_or_default();
         let state = self.state.lock().unwrap();
         Ok(overview_of(&state, &panes, &tasks))

@@ -518,3 +518,13 @@ These changes came before the program had version numbers.
   daemon starts. Before, it knew only the plans of projects the phone
   had shown since, and could say "Nothing active" while agents worked.
   It reads each project's plans when asked, which takes a few seconds.
+
+## 0.12.12 — 2026-12-08
+
+**Changed**
+- A few seconds after it starts, the daemon reads the plans of every
+  folder where an agent runs, so Active tasks on the phone and
+  `flankr tasks` show every project's plans from the start, not only
+  those of projects that have finished a turn since.
+- `flankr tasks` reads every project's plans again in one pass, from
+  one look at herdr, and answers faster.
