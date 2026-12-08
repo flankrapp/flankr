@@ -6147,3 +6147,19 @@ Small departures from plan 20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.
   which still says whether a turn is live, 2.1 item 5) and `source`.
   The Claude Code reader reads a message's time to the second, as
   `children::rfc3339_secs` parses it.
+
+## 2026-12-08 02:35 EST — Tasks CLI and message times, step 3: small departures
+
+Small departures from plan 20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN,
+step 3.
+
+- The method's name, `tasks.list`, is a constant in the daemon
+  (`server::tasks::TASKS_LIST`), not in libflankr_proto, which was
+  released at 0.5.19 without it.
+- A row's `plans` counts its plans whose own score is active (the 01:57
+  EST amendment, item 2), the plans the app will show; `waiting` counts
+  its plans' agents' pending questions and actionable policy decisions.
+- A companion connection asking `tasks.list` is answered "method not
+  found", as for the other harness-only methods.
+- The text output's "from" column gives the pane id for an agent's
+  signal, as `SignalRow::from` carries it, not the agent's name.
