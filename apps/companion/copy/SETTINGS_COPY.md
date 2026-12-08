@@ -66,13 +66,13 @@ The two speak options, shared by the Sound rows and the volume menu
 
 # [Copy] voice
 
-- title: Voice
+- title: Speaking voice
 - text: |
     The voices are **Phonon**'s: each is a checkpoint in the
-    `phonon-31m-en/voices/` folder of flankr's data directory, put on
-    the phone with `scripts/push-model.sh`. *Default* is Phonon's own
-    voice. Each step says a short sample in the voice chosen. A voice
-    that is no longer installed is spoken as *Default*.
+    `phonon-31m-en/voices/` folder of the voice models, in the voicexn
+    folder on shared storage or in flankr's data directory. *Default* is
+    Phonon's own voice. Each step says a short sample in the voice
+    chosen. A voice that is no longer installed is spoken as *Default*.
 
 # [Copy] voice_default
 
@@ -86,6 +86,16 @@ The two speak options, shared by the Sound rows and the volume menu
 
 - [abc] voice: the voice's name, as the row shows it
 - text: This is {{ [abc] voice }}.
+
+# [Copy] voice_enabled
+
+*Voice*, the first row of the Voice section
+(docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md, 2.1).
+
+- title: Voice
+- text: |
+    Voice turns on speech: the microphone, and responses read aloud. It
+    uses voice models on this device.
 
 # [Copy] microphone
 

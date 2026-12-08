@@ -860,7 +860,7 @@ impl PromptCard {
             ime_glyph(list, r, s, theme().fg, false);
         }
         let voice = self.input.as_ref().is_some_and(|i| !i.keyboard());
-        if self.kind == PromptKind::Message && voice && !settings::current().microphone {
+        if self.kind == PromptKind::Message && voice && !settings::current().microphone() {
             settings::dim_since(list, start);
         }
     }

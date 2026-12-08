@@ -634,3 +634,18 @@ These changes came before the app had version numbers.
   folded.
 - An old waiting question or approval now reads "1 question from
   Claude" in small amber text, instead of "? Asking" or "? Confirm".
+
+## 0.8.15 — 2026-12-08
+
+**Added**
+- A *Voice* switch at the top of Settings' Voice section turns all speech
+  on or off: the microphone, and responses read aloud. It starts off on a
+  new install, and on for an existing one that used any of them.
+
+**Changed**
+- With *Voice* off, the app loads no voice models and releases the
+  microphone, so Android's microphone indicator goes out; the chime still
+  plays. Turning it on again loads the voices and listens.
+- *Microphone*, the read-aloud options and the voice picker, now named
+  *Speaking voice*, are greyed out while *Voice* is off, keeping their
+  settings.

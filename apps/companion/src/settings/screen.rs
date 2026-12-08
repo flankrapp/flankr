@@ -178,6 +178,7 @@ impl Section {
 /// The rows with an ⓘ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Info {
+    VoiceEnabled,
     Voice,
     GeneralAgent,
     TabFollowsFocus,
@@ -197,6 +198,7 @@ enum Info {
 impl Info {
     fn copy(self) -> CopyText {
         match self {
+            Info::VoiceEnabled => copy::VOICE_ENABLED,
             Info::Voice => copy::VOICE,
             Info::GeneralAgent => copy::GENERAL_AGENT,
             Info::TabFollowsFocus => copy::TAB_FOLLOWS_FOCUS,
@@ -329,6 +331,7 @@ impl Asking {
             Asking::RemovedHere(_) => "removed_here",
             Asking::Details(_) => "remote_details",
             Asking::Delete => "delete",
+            Asking::Info(Info::VoiceEnabled) => "info_voice_enabled",
             Asking::Info(Info::Voice) => "info_voice",
             Asking::Info(Info::GeneralAgent) => "info_general_agent",
             Asking::Info(Info::TabFollowsFocus) => "info_tab_follows_focus",
@@ -358,6 +361,8 @@ struct Nodes {
     speak_coding: NodeId,
     speak_gemini: NodeId,
     voice: NodeId,
+    /// *Voice* (plan 20261207_02, 2.1), the Voice section's first row.
+    voice_enabled: NodeId,
     microphone: NodeId,
     general_agent: NodeId,
     tab_follows_focus: NodeId,
@@ -1099,6 +1104,7 @@ impl SettingsScreen {
             row.label_w = self.label_w(copy::VOICE.label());
             router.add(under, row)
         };
+        let voice_enabled = toggle(&mut router, copy::VOICE_ENABLED.label(), true);
         let microphone = toggle(&mut router, copy::MICROPHONE.label(), false);
         let general_agent = toggle(&mut router, copy::GENERAL_AGENT.label(), true);
         let tab_follows_focus = toggle(&mut router, copy::TAB_FOLLOWS_FOCUS.label(), true);
@@ -1211,6 +1217,7 @@ impl SettingsScreen {
             speak_coding,
             speak_gemini,
             voice,
+            voice_enabled,
             microphone,
             general_agent,
             tab_follows_focus,
@@ -1324,12 +1331,14 @@ impl SettingsScreen {
                     // The speak rows are inactive without sound, Gemini's
                     // also while the general agent is off or not offered
                     // (plan 20261028_06, decision 6).
-                    let gemini =
-                        settings.sound && settings.general_agent && super::llm().general_agent;
+                    // Without *Voice*, the speak rows and *Speaking voice*
+                    // too (plan 20261207_02, 2.1.2).
+                    let voice = settings.sound && settings.voice_enabled;
+                    let gemini = voice && settings.general_agent && super::llm().general_agent;
                     for (id, on, enabled) in [
                         (n.sound, settings.sound, true),
                         (n.ding, settings.ding, settings.sound),
-                        (n.speak_coding, settings.speak_coding, settings.sound),
+                        (n.speak_coding, settings.speak_coding, voice),
                         (n.speak_gemini, settings.speak_gemini, gemini),
                     ] {
                         let rect = row(&mut y);
@@ -1343,7 +1352,7 @@ impl SettingsScreen {
                     if let Some(o) = router.get_mut::<OptionRow>(n.voice) {
                         o.set_rect(rect);
                         o.set_value(voice::label(shown_voice.as_deref()));
-                        o.enabled = settings.sound && voices_loaded;
+                        o.enabled = voice && voices_loaded;
                     }
                 }
                 Section::Voice => {
@@ -1354,7 +1363,8 @@ impl SettingsScreen {
                     // 11:27 EDT amendment).
                     let offered = super::llm().general_agent;
                     for (id, on, enabled) in [
-                        (n.microphone, settings.microphone, true),
+                        (n.voice_enabled, settings.voice_enabled, true),
+                        (n.microphone, settings.microphone, settings.voice_enabled),
                         (n.general_agent, settings.general_agent, offered),
                         (
                             n.tab_follows_focus,
@@ -1574,6 +1584,7 @@ impl SettingsScreen {
             n.ding,
             n.speak_coding,
             n.speak_gemini,
+            n.voice_enabled,
             n.microphone,
             n.general_agent,
             n.tab_follows_focus,
@@ -1833,6 +1844,7 @@ impl SettingsScreen {
         let action = response.action?;
         if action == (ControlAction::Activated { part: INFO_PART }) {
             let info = [
+                (n.voice_enabled, Info::VoiceEnabled),
                 (n.voice, Info::Voice),
                 (n.general_agent, Info::GeneralAgent),
                 (n.tab_follows_focus, Info::TabFollowsFocus),
@@ -1878,6 +1890,8 @@ impl SettingsScreen {
             s.speak_coding = !s.speak_coding;
         } else if target == n.speak_gemini {
             s.speak_gemini = !s.speak_gemini;
+        } else if target == n.voice_enabled {
+            s.voice_enabled = !s.voice_enabled;
         } else if target == n.microphone {
             s.microphone = !s.microphone;
         } else if target == n.general_agent {
@@ -2444,6 +2458,7 @@ impl SettingsScreen {
             n.ding,
             n.speak_coding,
             n.speak_gemini,
+            n.voice_enabled,
             n.microphone,
             n.general_agent,
             n.tab_follows_focus,
@@ -2876,6 +2891,48 @@ mod tests {
         assert!(!s.toggle(coding).unwrap().enabled);
         assert!(!s.toggle(gemini).unwrap().enabled);
         assert_eq!(tap_row(&mut s, coding), None);
+    }
+
+    /// *Voice* (plan 20261207_02, 2.1): the Voice section's first row; off,
+    /// *Microphone*, both speak rows and *Speaking voice* are inactive and
+    /// keep their values; on again, they are as they were.
+    #[test]
+    fn voice_off_makes_its_rows_inactive_and_keeps_their_values() {
+        let mut s = plain();
+        s.set_voices(Some(vec!["alba".into()]));
+        let rows = [
+            "Microphone",
+            "Speak coding responses",
+            "Speak agent (Gemini) responses",
+        ];
+        let voice = s.row_rect("Voice").expect("a Voice row");
+        assert!(
+            voice.y < s.row_rect("Microphone").unwrap().y,
+            "above Microphone"
+        );
+        assert!(rows.iter().all(|r| s.toggle(r).unwrap().enabled));
+        assert!(voice_row(&s).enabled);
+        assert_eq!(
+            tap_row(&mut s, "Voice"),
+            Some(SettingsHit::Changed(Settings {
+                voice_enabled: false,
+                ..Settings::default()
+            }))
+        );
+        for r in rows {
+            assert!(!s.toggle(r).unwrap().enabled, "{r} inactive");
+            assert_eq!(tap_row(&mut s, r), None, "{r} takes no taps");
+        }
+        assert!(!voice_row(&s).enabled, "Speaking voice inactive");
+        assert!(s.toggle("All sound").unwrap().enabled, "sound stays");
+        assert!(s.toggle("Ding when an agent is done").unwrap().enabled);
+        // Back on: the values as they were.
+        assert_eq!(
+            tap_row(&mut s, "Voice"),
+            Some(SettingsHit::Changed(Settings::default()))
+        );
+        assert!(rows.iter().all(|r| s.toggle(r).unwrap().enabled));
+        assert!(s.toggle("Microphone").unwrap().on);
     }
 
     #[test]
@@ -4207,7 +4264,8 @@ mod tests {
             opened: Rc::new(RefCell::new(Vec::new())),
         };
         for (label, info) in [
-            ("Voice", Info::Voice),
+            ("Voice", Info::VoiceEnabled),
+            ("Speaking voice", Info::Voice),
             ("General agent (Gemini)", Info::GeneralAgent),
             ("Tab follows focus", Info::TabFollowsFocus),
             ("At startup", Info::AtStartup),
@@ -4414,13 +4472,13 @@ mod tests {
         let gemini = s.row_rect("Speak agent (Gemini) responses").unwrap();
         assert_eq!(coding.y, ding.y + ding.h, "right after Ding");
         assert_eq!(gemini.y, coding.y + coding.h);
-        let row = s.row_rect("Voice").expect("a Voice row");
+        let row = s.row_rect("Speaking voice").expect("a Speaking voice row");
         assert_eq!(row.y, gemini.y + gemini.h, "after the speak rows, in Sound");
         assert!(row.y < s.row_rect("Microphone").unwrap().y);
         assert_eq!(s.voice_shown().as_deref(), Some("Default"));
         // Phonon has not loaded: dim, and the arrows do nothing.
         assert!(!voice_row(&s).enabled);
-        let (right, left) = arrows(&s, "Voice");
+        let (right, left) = arrows(&s, "Speaking voice");
         assert_eq!(tap(&mut s, right[0], right[1]), None);
         assert_eq!(tap(&mut s, left[0], left[1]), None);
         s.set_voices(voices());
@@ -4431,7 +4489,7 @@ mod tests {
         assert_eq!(tap(&mut s, right[0], right[1]), None);
         assert_eq!(s.voice_shown().as_deref(), Some("Default"));
         // Its ⓘ still opens.
-        let [x, y] = s.info_point("Voice").unwrap();
+        let [x, y] = s.info_point("Speaking voice").unwrap();
         tap(&mut s, x, y);
         assert!(s.asking());
         assert!(s.back());
@@ -4443,7 +4501,7 @@ mod tests {
     fn the_voice_arrows_step_from_default_both_ways_and_wrap_each_asking_a_preview() {
         let mut s = plain().with_voices(voices());
         s.set_layout(PHONE);
-        let (right, left) = arrows(&s, "Voice");
+        let (right, left) = arrows(&s, "Speaking voice");
         let mut seen = Vec::new();
         for _ in 0..4 {
             let Some(SettingsHit::Voice(now)) = tap(&mut s, right[0], right[1]) else {
@@ -4470,7 +4528,7 @@ mod tests {
         );
         assert_eq!(s.settings().voice.as_deref(), Some("marius"));
         // A tap on the label is not an arrow.
-        let r = s.row_rect("Voice").unwrap();
+        let r = s.row_rect("Speaking voice").unwrap();
         assert_eq!(tap(&mut s, r.x + 200.0, r.y + r.h * 0.5), None);
         // Kept across a new layout.
         s.set_layout(Layout { w: 1200.0, ..PHONE });
@@ -4494,7 +4552,7 @@ mod tests {
         };
         assert_eq!(now.voice.as_deref(), Some("javert"));
         // It steps as Default.
-        let (right, _) = arrows(&s, "Voice");
+        let (right, _) = arrows(&s, "Speaking voice");
         let Some(SettingsHit::Voice(now)) = tap(&mut s, right[0], right[1]) else {
             panic!("a step");
         };
@@ -4507,6 +4565,7 @@ mod tests {
         for label in [
             "All sound",
             "Ding when an agent is done",
+            "Speaking voice",
             "Voice",
             "Microphone",
             "General agent (Gemini)",

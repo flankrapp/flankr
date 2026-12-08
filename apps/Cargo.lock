@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "companion"
-version = "0.8.14"
+version = "0.8.15"
 dependencies = [
  "android_logger",
  "base64 0.22.1",
@@ -1199,7 +1199,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "flankr-audio"
-version = "0.6.0"
+version = "0.6.2"
 dependencies = [
  "cpal",
  "flankr-companion",
@@ -1908,27 +1908,27 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmobile"
-version = "0.5.8"
-source = "git+https://github.com/tmzt/libmobile?rev=ca9fc6a070f1ccb50d688379596814645f0ac5d9#ca9fc6a070f1ccb50d688379596814645f0ac5d9"
+version = "0.5.11"
+source = "git+https://github.com/tmzt/libmobile?rev=7ba2b9ab71eb38a71d1bd6d47a906520465041ca#7ba2b9ab71eb38a71d1bd6d47a906520465041ca"
 dependencies = [
  "android-activity",
  "cpal",
  "image",
  "jni",
  "libkeychain",
+ "libtextcode",
  "log",
  "ndk",
  "ndk-context",
  "ndk-sys",
  "raw-window-handle",
- "rqrr",
  "zeroize",
 ]
 
 [[package]]
 name = "libmorph"
-version = "0.13.2"
-source = "git+https://github.com/tmzt/libmorph?rev=57ac4614676be48c53fc2cca60b966046864805d#57ac4614676be48c53fc2cca60b966046864805d"
+version = "0.13.3"
+source = "git+https://github.com/tmzt/libmorph?rev=db538a0088e679df7b77dcdbb10fbde2f8c4a463#db538a0088e679df7b77dcdbb10fbde2f8c4a463"
 dependencies = [
  "block2 0.5.1",
  "cpal",
@@ -1949,8 +1949,8 @@ dependencies = [
 
 [[package]]
 name = "libmorph-build"
-version = "0.5.8"
-source = "git+https://github.com/tmzt/libmorph?rev=3a79080109a116b77eaea9370d2b4ed189612fc3#3a79080109a116b77eaea9370d2b4ed189612fc3"
+version = "0.5.9"
+source = "git+https://github.com/tmzt/libmorph?rev=1db8ad0eaa1fdc99d3adb4021694d4de6edeb37e#1db8ad0eaa1fdc99d3adb4021694d4de6edeb37e"
 dependencies = [
  "image",
  "libmobile",
@@ -1989,6 +1989,14 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.5",
+]
+
+[[package]]
+name = "libtextcode"
+version = "0.1.0"
+source = "git+https://github.com/tmzt/libtextcode?tag=v0.1.0#6ea3fc996d2799d676e9d56120a422175b6a401c"
+dependencies = [
+ "rqrr",
 ]
 
 [[package]]

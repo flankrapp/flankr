@@ -36,6 +36,9 @@ fn run_in(dir: &tempfile::TempDir, script: &str, args: &[&str]) -> Option<Probe>
     let keys = dir.path().join("keys");
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
+    // An install from before *Voice*, which has it on (plan 20261207_02,
+    // 2.1.4); a script's own settings are written over it.
+    std::fs::write(data.join("settings.toml"), "voice_enabled = true\n").unwrap();
     let run = ScriptRun {
         spec: libmorph::libdevice::GALAXY_S24,
         out: OutDir::Exact(dir.path().join("out")),
@@ -564,6 +567,9 @@ fn run_paired(script: &str) -> Option<Probe> {
     let keys = dir.path().join("keys");
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
+    // An install from before *Voice*, which has it on (plan 20261207_02,
+    // 2.1.4); a script's own settings are written over it.
+    std::fs::write(data.join("settings.toml"), "voice_enabled = true\n").unwrap();
     let run = ScriptRun {
         spec: libmorph::libdevice::GALAXY_S24,
         out: OutDir::Exact(dir.path().join("out")),

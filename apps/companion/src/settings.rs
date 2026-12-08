@@ -74,6 +74,10 @@ pub struct Settings {
     /// muted, the client is told as if both were off. No Settings row;
     /// off by default.
     pub muted: bool,
+    /// *Voice* (plan 20261207_02, 2.1): speech at all. Off, no voice
+    /// session runs and the rows below that need it are inactive, keeping
+    /// their values: *Microphone*, both speak options and *Speaking voice*.
+    pub voice_enabled: bool,
     /// *Microphone*.
     pub microphone: bool,
     /// *General agent (Gemini)*.
@@ -314,6 +318,9 @@ impl Default for Settings {
             speak_coding: false,
             speak_gemini: true,
             muted: false,
+            // On, as every row that needs it was before it; a new install,
+            // with no file, loads it off ([`Settings::load`]).
+            voice_enabled: true,
             microphone: true,
             general_agent: true,
             tab_follows_focus: false,
@@ -344,6 +351,10 @@ struct SettingsFile {
     speak_gemini: bool,
     #[serde(default)]
     muted: bool,
+    /// Left out by a file from before *Voice*: on if any row that needs
+    /// it is on (plan 20261207_02, 2.1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voice_enabled: Option<bool>,
     #[serde(default = "on")]
     microphone: bool,
     #[serde(default = "on")]
@@ -433,34 +444,49 @@ pub fn step_scrollbar(mode: ScrollbarVisibility, forward: bool) -> ScrollbarVisi
 }
 
 impl Settings {
-    /// What the client acts on: everything but the scrollbar.
+    /// What the client acts on: everything but the scrollbar. With
+    /// *Voice* off, as if *Microphone* and both speak options were off
+    /// (plan 20261207_02, 2.1.3).
     pub fn to_client(&self) -> flankr_companion::Settings {
         flankr_companion::Settings {
             sound: self.sound,
             ding: self.ding,
-            microphone: self.microphone,
+            microphone: self.microphone(),
             general_agent: self.general_agent,
             tab_follows_focus: self.tab_follows_focus,
             // As it is, muted or not: the client is told mute on its own
             // (`Input::Muted`), so a voice input's catch-up is still asked
             // for (plan 20261023_02, the 2026-10-30 15:10 EDT amendment).
-            speak_gemini: self.speak_gemini,
+            speak_gemini: self.voice_enabled && self.speak_gemini,
         }
     }
 
     /// *Speak coding responses* as the client's read aloud
-    /// (`Input::ReadAloud`), muted or not: mute is `Input::Muted`.
+    /// (`Input::ReadAloud`), muted or not: mute is `Input::Muted`. Off
+    /// while *Voice* is.
     pub fn read_aloud(&self) -> bool {
-        self.speak_coding
+        self.voice_enabled && self.speak_coding
     }
 
-    /// `settings.toml` in `dir`. Missing or unreadable, the defaults; an
-    /// unknown scrollbar value is *Hidden*.
+    /// *Microphone*, and *Voice* with it.
+    pub fn microphone(&self) -> bool {
+        self.voice_enabled && self.microphone
+    }
+
+    /// `settings.toml` in `dir`. Missing, the defaults with *Voice* off: a
+    /// new install, where no model loads until voice is wanted (plan
+    /// 20261207_02, 2.1.4). Unreadable, the defaults; an unknown scrollbar
+    /// value is *Hidden*.
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Self {
+                    voice_enabled: false,
+                    ..Self::default()
+                };
+            }
             Err(e) => {
                 log::warn!("settings: {}: {e}; the defaults", path.display());
                 return Self::default();
@@ -487,6 +513,9 @@ impl Settings {
             speak_coding: file.speak_coding,
             speak_gemini: file.speak_gemini,
             muted: file.muted,
+            voice_enabled: file
+                .voice_enabled
+                .unwrap_or(file.microphone || file.speak_coding || file.speak_gemini),
             microphone: file.microphone,
             general_agent: file.general_agent,
             tab_follows_focus: file.tab_follows_focus,
@@ -524,6 +553,7 @@ impl Settings {
             speak_coding: self.speak_coding,
             speak_gemini: self.speak_gemini,
             muted: self.muted,
+            voice_enabled: Some(self.voice_enabled),
             microphone: self.microphone,
             general_agent: self.general_agent,
             tab_follows_focus: self.tab_follows_focus,
@@ -649,7 +679,7 @@ pub fn allows(hit: AgentHit) -> bool {
         | AgentHit::Clear
         | AgentHit::Suggest(flankr_companion::Suggestion::Discuss)
         | AgentHit::PromptMic(_)
-        | AgentHit::Answer { opens: true, .. } => s.microphone,
+        | AgentHit::Answer { opens: true, .. } => s.microphone(),
         // Hidden while the daemon offers none (plan 20261027_02, decision 9).
         AgentHit::GeneralAgent => llm().general_agent,
         _ => true,
@@ -751,7 +781,12 @@ mod tests {
     #[test]
     fn missing_or_unreadable_is_the_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        // Missing: a new install, *Voice* off (plan 20261207_02, 2.1.4).
+        let new = Settings {
+            voice_enabled: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::load(dir.path()), new);
         std::fs::write(dir.path().join(FILE), "sound = 3\n").unwrap();
         assert_eq!(Settings::load(dir.path()), Settings::default());
         // Background on, alerts and tab follows focus off, by default.
@@ -816,6 +851,56 @@ mod tests {
         assert!(client.tab_follows_focus && client.general_agent);
     }
 
+    /// *Voice* (plan 20261207_02, 2.1.4): off in a new install; in a file
+    /// from before it, on if a row that needs it is on.
+    #[test]
+    fn voice_is_off_when_new_and_kept_from_an_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!Settings::load(dir.path()).voice_enabled, "no file");
+        let old = |text: &str| {
+            std::fs::write(dir.path().join(FILE), text).unwrap();
+            Settings::load(dir.path()).voice_enabled
+        };
+        // The defaults have *Microphone* and *Speak agent* on.
+        assert!(old("sound = true\n"));
+        assert!(old(
+            "microphone = false\nspeak_gemini = false\nspeak_coding = true\n"
+        ));
+        assert!(!old("microphone = false\nspeak_gemini = false\n"));
+        assert!(!old("voice_enabled = false\n"), "a saved value wins");
+        let s = Settings {
+            voice_enabled: false,
+            ..Settings::default()
+        };
+        s.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("voice_enabled = false"), "{text}");
+    }
+
+    /// With *Voice* off the client hears as if *Microphone* and both speak
+    /// options were off, and they keep their values (plan 20261207_02,
+    /// 2.1.3).
+    #[test]
+    fn voice_off_tells_the_client_no_microphone_and_nothing_spoken() {
+        let on = Settings {
+            voice_enabled: true,
+            speak_coding: true,
+            speak_gemini: true,
+            microphone: true,
+            ..Settings::default()
+        };
+        let client = on.to_client();
+        assert!(client.microphone && client.speak_gemini && on.read_aloud());
+        let off = Settings {
+            voice_enabled: false,
+            ..on.clone()
+        };
+        let client = off.to_client();
+        assert!(!client.microphone && !client.speak_gemini && !off.read_aloud());
+        assert!(client.sound && client.ding, "sound and the ding stay");
+        assert!(off.microphone && off.speak_coding && off.speak_gemini);
+    }
+
     #[test]
     fn settings_toml_round_trips_and_fills_what_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -825,6 +910,7 @@ mod tests {
             speak_coding: true,
             speak_gemini: false,
             muted: true,
+            voice_enabled: true,
             microphone: false,
             general_agent: false,
             tab_follows_focus: true,
@@ -856,7 +942,7 @@ mod tests {
         // *Default* is left out of the file.
         Settings::default().save(dir.path()).unwrap();
         let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert!(!text.contains("voice"), "{text}");
+        assert!(!text.contains("voice ="), "{text}");
         assert!(
             !text.contains("_theme"),
             "the first of each kind is left out: {text}"

@@ -309,8 +309,19 @@ pub struct App {
     next_frame: Instant,
     /// `None` when there is no key storage (Android without a key store).
     companion: Option<Companion>,
-    /// Started at init on the desktop, and once capture opens on Android.
+    /// Started at init on the desktop, and once capture opens on Android,
+    /// while *Voice* is on ([`App::sync_voice`]).
     audio: Option<AudioSession>,
+    /// The chime alone, in the session's place while *Voice* is off (plan
+    /// 20261207_02, 2.1.3).
+    ding: Option<flankr_audio::Ding>,
+    /// Android: libmorph's sink and source for the session or the ding,
+    /// removed when *Voice* changes.
+    #[cfg(target_os = "android")]
+    audio_ids: (Option<libmorph::SinkId>, Option<libmorph::SourceId>),
+    /// Android: capture has opened, so the audio can start.
+    #[cfg(target_os = "android")]
+    capture_ready: bool,
     audio_config: AudioConfig,
     /// The microphone's end when the desktop has no input device: kept, and
     /// never fed.
@@ -936,12 +947,129 @@ impl App {
             rate: output.sample_rate,
             channels: output.channels,
         };
+        if !self.settings.voice_enabled {
+            // The microphone released: Android stops counting the app as
+            // recording, and its indicator goes out.
+            ctx.audio().pause_capture();
+            let (ding, source) = flankr_audio::Ding::spawn_morph(output);
+            self.audio_ids = (None, Some(ctx.audio().add_source(source)));
+            self.ding = Some(ding);
+            log::info!("audio: voice off; the ding alone");
+            return;
+        }
+        // Opened again, with its format and mode, if *Voice* was off.
+        ctx.audio().resume_capture();
         let (session, sink, source) =
             AudioSession::spawn_morph(self.audio_config.clone(), capture, output);
-        ctx.audio().add_sink(sink);
-        ctx.audio().add_source(source);
+        self.audio_ids = (
+            Some(ctx.audio().add_sink(sink)),
+            Some(ctx.audio().add_source(source)),
+        );
         self.audio = Some(session);
         self.sound = "loading the voice\u{2026}".into();
+    }
+
+    /// The voice session while *Voice* is on, the ding alone while it is
+    /// off (plan 20261207_02, 2.1.3): started or stopped when it changes.
+    #[cfg(target_os = "android")]
+    fn sync_voice(&mut self, ctx: &mut MorphContext) {
+        if !self.capture_ready || self.voice_running() == Some(self.settings.voice_enabled) {
+            return;
+        }
+        self.stop_audio();
+        if let (Some(sink), _) = self.audio_ids {
+            ctx.audio().remove_sink(sink);
+        }
+        if let (_, Some(source)) = self.audio_ids {
+            ctx.audio().remove_source(source);
+        }
+        self.audio_ids = (None, None);
+        self.start_morph_audio(ctx);
+    }
+
+    /// As on Android, with cpal's default devices; nothing in the tests,
+    /// which must not open the Mac's devices.
+    #[cfg(not(target_os = "android"))]
+    fn sync_voice(&mut self, _ctx: &mut MorphContext) {
+        if cfg!(test) || self.voice_running() == Some(self.settings.voice_enabled) {
+            return;
+        }
+        self.stop_audio();
+        self._mic = None;
+        if self.settings.voice_enabled {
+            self.open_desktop_audio();
+        } else {
+            match flankr_audio::Ding::open_default() {
+                Ok(ding) => {
+                    log::info!("audio: voice off; the ding alone");
+                    self.ding = Some(ding);
+                }
+                Err(e) => log::error!("audio: {e}"),
+            }
+        }
+    }
+
+    /// Whether the voice session (`Some(true)`) or the ding alone
+    /// (`Some(false)`) runs; `None` for neither.
+    fn voice_running(&self) -> Option<bool> {
+        if self.audio.is_some() {
+            Some(true)
+        } else if self.ding.is_some() {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Drops the session or the ding: the workers end, and what was
+    /// being heard or said with them.
+    fn stop_audio(&mut self) {
+        if self.audio.take().is_some() {
+            log::info!("audio: voice session stopped");
+            self.set_partial(None);
+            self.set_listening(false);
+            if self.speaking {
+                self.speaking = false;
+                self.send(Input::Speaking(false));
+            }
+        }
+        self.ding = None;
+        self.sound = if self.settings.voice_enabled {
+            String::new()
+        } else {
+            "voice off".into()
+        };
+    }
+
+    /// The desktop's voice session on the default devices, or on the
+    /// speaker alone without a microphone.
+    #[cfg(not(target_os = "android"))]
+    fn open_desktop_audio(&mut self) {
+        match AudioSession::open_default(self.audio_config.clone()) {
+            Ok(session) => {
+                self.audio = Some(session);
+                self.sound = "loading the voice\u{2026}".into();
+            }
+            // No microphone (a Mac mini): the replies can still be heard.
+            Err(e) => {
+                log::error!("audio: {e}; trying the speaker alone");
+                let silent = flankr_audio::Format {
+                    rate: 24_000,
+                    channels: 1,
+                };
+                match AudioSession::open_default_output(self.audio_config.clone(), silent) {
+                    Ok((session, mic)) => {
+                        self.audio = Some(session);
+                        self._mic = Some(mic);
+                        self.sound = format!("no microphone ({e})");
+                    }
+                    Err(e) => {
+                        log::error!("audio: {e}");
+                        self.sound = format!("no audio: {e}");
+                    }
+                }
+            }
+        }
     }
 
     fn on_event(&mut self, event: Event) {
@@ -952,6 +1080,13 @@ impl App {
             }
             if let Some(audio) = &mut self.audio {
                 audio.handle(&event);
+            } else if let Some(ding) = &self.ding
+                && matches!(
+                    flankr_audio::pump::action(&event),
+                    Some(flankr_audio::Action::Chime)
+                )
+            {
+                ding.ding();
             }
         } else {
             // Muted, a `Say` is dropped, not held (plan 20261028_06, the
@@ -2174,7 +2309,8 @@ impl App {
     fn volume(&self) -> Volume {
         Volume {
             muted: self.settings.muted,
-            on: self.settings.speak_coding || self.settings.speak_gemini,
+            on: self.settings.voice_enabled
+                && (self.settings.speak_coding || self.settings.speak_gemini),
         }
     }
 
@@ -2625,7 +2761,7 @@ impl App {
                 && !k.dismissed()
                 && !k.physical(),
             physical: k.physical(),
-            microphone: self.settings.microphone,
+            microphone: self.settings.microphone(),
         }
     }
 
@@ -5111,7 +5247,9 @@ impl App {
             }
         }
         // Without the microphone, nothing listens: the sound line says so.
-        let sound = if self.settings.microphone {
+        let sound = if !self.settings.voice_enabled {
+            "voice off".to_string()
+        } else if self.settings.microphone() {
             self.sound.clone()
         } else {
             "microphone off".to_string()
@@ -5569,6 +5707,11 @@ impl MorphApp for App {
             next_frame: Instant::now(),
             companion: None,
             audio: None,
+            ding: None,
+            #[cfg(target_os = "android")]
+            audio_ids: (None, None),
+            #[cfg(target_os = "android")]
+            capture_ready: false,
             audio_config,
             #[cfg(not(target_os = "android"))]
             _mic: None,
@@ -5751,32 +5894,6 @@ impl MorphApp for App {
         #[cfg(not(target_os = "android"))]
         if cfg!(test) {
             app.sound = "no audio in tests".into();
-        } else {
-            match AudioSession::open_default(app.audio_config.clone()) {
-                Ok(session) => {
-                    app.audio = Some(session);
-                    app.sound = "loading the voice\u{2026}".into();
-                }
-                // No microphone (a Mac mini): the replies can still be heard.
-                Err(e) => {
-                    log::error!("audio: {e}; trying the speaker alone");
-                    let silent = flankr_audio::Format {
-                        rate: 24_000,
-                        channels: 1,
-                    };
-                    match AudioSession::open_default_output(app.audio_config.clone(), silent) {
-                        Ok((session, mic)) => {
-                            app.audio = Some(session);
-                            app._mic = Some(mic);
-                            app.sound = format!("no microphone ({e})");
-                        }
-                        Err(e) => {
-                            log::error!("audio: {e}");
-                            app.sound = format!("no audio: {e}");
-                        }
-                    }
-                }
-            }
         }
 
         if let Some(text) = args.pair.as_deref() {
@@ -5794,6 +5911,7 @@ impl MorphApp for App {
 
     #[cfg(target_os = "android")]
     fn on_capture_ready(&mut self, ctx: &mut MorphContext) {
+        self.capture_ready = true;
         self.start_morph_audio(ctx);
     }
 
@@ -5802,6 +5920,7 @@ impl MorphApp for App {
             self.alerts_turned_on(ctx);
         }
         self.sync_service();
+        self.sync_voice(ctx);
         // Hold the frame: libmorph renders as fast as presentation allows,
         // and the CPU and GPU heat the phone.
         let now = Instant::now();

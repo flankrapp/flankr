@@ -111,6 +111,9 @@ fn run(
     let keys = dir.path().join("keys");
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
+    // An install from before *Voice*, which has it on (plan 20261207_02,
+    // 2.1.4); a script's own settings are written over it.
+    std::fs::write(data.join("settings.toml"), "voice_enabled = true\n").unwrap();
     std::fs::write(data.join("settings.toml"), settings).unwrap();
     let records = write_remotes(&keys, &data, remotes);
     let run = ScriptRun {
