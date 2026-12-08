@@ -649,3 +649,10 @@ These changes came before the app had version numbers.
 - *Microphone*, the read-aloud options and the voice picker, now named
   *Speaking voice*, are greyed out while *Voice* is off, keeping their
   settings.
+
+## 0.8.16 — 2026-12-08
+
+**Fixed**
+- The ✕ closes the message prompt even while the microphone or *Voice*
+  is off. Before, a prompt opened by holding the message button with the
+  microphone off couldn't be dismissed with it.

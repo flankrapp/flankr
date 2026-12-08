@@ -666,17 +666,21 @@ pub fn set_current(settings: Settings) {
 /// Whether the control `hit` is live with the settings as they are
 /// (decision 4): volume with sound on; record, a card's reply, the dictation
 /// controls and *discuss* (which takes a message) with the microphone on.
+/// The ✕ that closes a prompt is always live, so typed input opened with
+/// the microphone off can still be dismissed.
 pub fn allows(hit: AgentHit) -> bool {
     let s = current();
     match hit {
         // Typing needs no microphone, only text input.
         AgentHit::PromptText(_) | AgentHit::PromptIme(_) | AgentHit::PromptAttach(_) => TEXT_INPUT,
+        // The ✕ only closes what is open, typed or spoken: it needs
+        // neither the microphone nor text input.
+        AgentHit::Clear => true,
         AgentHit::Volume | AgentHit::Replay(_) => s.sound,
         AgentHit::Message
         | AgentHit::Reply
         | AgentHit::Submit
         | AgentHit::Scratch
-        | AgentHit::Clear
         | AgentHit::Suggest(flankr_companion::Suggestion::Discuss)
         | AgentHit::PromptMic(_)
         | AgentHit::Answer { opens: true, .. } => s.microphone(),
@@ -1124,7 +1128,6 @@ mod tests {
             AgentHit::Message,
             AgentHit::Reply,
             AgentHit::Submit,
-            AgentHit::Clear,
             AgentHit::Answer {
                 index: 1,
                 text: true,
@@ -1134,6 +1137,13 @@ mod tests {
             assert!(!allows(hit), "{hit:?}");
         }
         assert!(allows(AgentHit::Approve(1)), "Yes and No still work");
+        assert!(allows(AgentHit::Clear), "the ✕ still closes a prompt");
+        set_current(Settings {
+            voice_enabled: false,
+            ..Settings::default()
+        });
+        assert!(!allows(AgentHit::Message));
+        assert!(allows(AgentHit::Clear), "and with Voice off");
         assert!(
             allows(AgentHit::Answer {
                 index: 0,
