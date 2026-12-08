@@ -1853,3 +1853,13 @@ a patch:
 - **Added** `AgentInfo::activity_source`, optional and appended: where
   `last_activity` came from, `"timer"`, `"message"` or `"file"`. Absent
   from an older daemon.
+
+## flankr-companion 0.8.21 — 2026-12-08 (the commit tagged `flankr-companion-v0.8.21`)
+
+The tasks CLI and message times plan, step 4
+(`docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md`). No API
+change, a patch under the 0.8.x hold:
+
+- Changed: `policy::PLAN_FRESH_SECS` is now a re-export of
+  `libflankr_proto::tasks::PLAN_FRESH_SECS`, the same value at the same
+  path.

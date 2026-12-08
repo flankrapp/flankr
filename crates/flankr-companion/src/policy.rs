@@ -512,8 +512,10 @@ impl PolicyOverview {
 pub const PLANS_PER_PROJECT: usize = 5;
 
 /// How long a kept plan stays shown with no change, no task and not In
-/// implementation (2.3 item 3): three days, in seconds.
-pub const PLAN_FRESH_SECS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
+/// implementation (2.3 item 3): three days, in seconds. The shared
+/// constant (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md,
+/// 2.2 item 2), its path here unchanged.
+pub use libflankr_proto::tasks::PLAN_FRESH_SECS;
 
 /// The status bases whose plans are never kept (2.3 item 2).
 pub const HISTORY_EXCLUDED: [&str; 2] = ["Superseded", "Consolidated"];
