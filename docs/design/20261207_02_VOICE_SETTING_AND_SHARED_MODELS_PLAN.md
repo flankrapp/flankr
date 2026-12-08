@@ -1,7 +1,7 @@
 ---
 title: A global Voice setting, and the voice models in the shared voicexn folder
 date: 2026-12-07
-status: In implementation
+status: Implemented
 covers: "The companion's Settings gain a global *Voice* toggle; *Microphone*, *Speak coding responses*, *Speak agent (Gemini) responses* and the voice picker (renamed *Speaking voice*) depend on it, and with it off no voice models load. On Android, when the app starts or Settings is left with *Voice* on and All files access off, a dialog titled *Enable voice models* explains that the models are kept in the voicexn folder on shared storage and opens Android's All files access page. flankr-audio moves to libvoicexn 0.4.2, finds the models in the shared root before the app's own folder, and moves the app's own copies there with `models::migrate`. The app writes nothing on shared storage outside the voicexn folder."
 sources:
   - "The owner, 2026-12-07, in order: \"for apps with voice active it should confirm that the user wants to enable access to shared models\"; \"just that it should only show that dialog if voice is enabled in the app, such as in flankr in the settings screen\"; \"we should make Voice a global setting, the others depend on it. we exiting settings or starting the app with voice enabled it shows that dialog with the Enable voice models and a note about voice models being stored in a shared location\"; \"also state that app doesn't make changes to other directories, and it can just say in the voicexn directory on shared storage\"; \"yes, write them\"."
@@ -270,3 +270,28 @@ document is now immutable" was written at 22:39 EST by the system clock,
 and the `CHANGES.md` entry it names is the one whose heading says 22:47
 EST, also written at 22:39 EST. Both headings' times were mistyped; their
 text stands.
+
+## Amendment — 2026-12-08 01:56 EST: implemented
+
+The owner asked for this on 2026-12-08 ("yes, mark it Implemented").
+Every step is done and its **Done when:** holds; the status is now
+`Implemented`.
+
+- Step 1: `8fadca9` (flankr-audio 0.6.0 on libvoicexn 0.4.2, tag
+  `flankr-audio-v0.6.0`).
+- Step 2: `537202f` (the models found in the shared voicexn folder, and
+  the app's own copies moved there), checked on the S23.
+- Step 3: `b57829d` (flankr-audio 0.6.1, `Ding`), `9a22098`
+  (flankr-audio 0.6.2 on libmorph 0.13.3) and `72c04a2` (companion
+  0.8.15, the *Voice* setting). On the S23, turning *Voice* off ended
+  Android's recording, and turning it on again loaded the models and
+  listened (`out/voice/20261208_01_voice_off_releases_mic/`).
+- Step 4: `478ef3e` (companion 0.8.17, the *Enable voice models*
+  dialog). On the Tab S9+ the dialog showed at start, opened the All
+  files access page, and once access was granted the models loaded from
+  the shared folder; with *Voice* off it didn't show
+  (`out/voice/20261208_02_voice_models_dialog/`).
+
+The departures are in `CHANGES.md` at 2026-12-07 22:47 and 23:16 EST and
+2026-12-08 01:16 and 01:41 EST. The app's version went to 0.8.15 in step
+3 and 0.8.17 in step 4, and 0.8.16 fixed the prompt's ✕ along the way.
