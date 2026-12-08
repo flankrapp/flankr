@@ -138,3 +138,13 @@ No crate changes.
    "listening…" and "hearing" in the voice line while they last.
 2. **The dot on the agent view.** Recommended: yes, beside its gear, as
    on the overview, so the connection can be seen from either screen.
+
+## Amendment — 2026-12-07 23:12 EST: approved with the recommended answers
+
+The owner approved this plan on 2026-12-07 ("yes", to "Approve the top
+bar status plan with the recommended answers?"). Section 5's open
+questions are settled as recommended, which the body already says, so
+nothing in it changes: the gate's states are no longer shown as text,
+and the dot shows on the agent view beside its gear as on the overview.
+The status stays `Draft` until the commit that implements step 1 sets
+`In implementation`.
