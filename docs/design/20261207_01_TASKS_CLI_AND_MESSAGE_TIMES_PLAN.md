@@ -323,3 +323,54 @@ related:
 4. Should the daemon learn the app's swipes, so the two orders always
    agree? Recommended: no. A swipe belongs to the device it was made
    on.
+
+## Amendment — 2026-12-08 01:57 EST: approved, with only active projects and plans shown
+
+The owner approved this plan on 2026-12-08 ("yes, approve it and start
+step 1"), with the change they asked for: "we should only see active
+tasks/plans if they've been changed recently enough to score above the
+threshold". The status stays `Draft` until the commit that implements
+step 1 sets `In implementation`. This amendment adds to the body as
+follows, and replaces what it names.
+
+1. **Active tasks shows only active projects** (adds 2.5). A project is
+   listed only while `tasks::active(score, now)` holds for its score
+   (2.2). The dotted divider, the inactive projects under it and the
+   folds go: plan 20261116_02's decision 2.4 items 1 and 2 (the divider
+   and the projects below it) and its 2026-12-06 23:21 EST amendment
+   (projects fold, quiet ones start folded at the bottom) are replaced
+   for the app by this item, and the code that keeps each project's fold
+   is removed. A project comes back when a new signal (a message, a plan
+   updated, a question asked, a task) makes its score active again. With
+   no active project, the screen says "Nothing active in the last 3
+   days."
+2. **Plans are filtered the same way** (adds 2.5). Within a listed
+   project, a plan is shown only while its own score is active: the
+   newest of its `PlanUpdated` signal and the `Asked` and `Task` signals
+   that belong to it, with their boost, so a plan waiting on a question
+   stays for three days from the question plus the one-day boost. Older
+   plans in an active project are not shown.
+3. **`flankr tasks` lists only active projects** (replaces 2.3 item 2's
+   "Which projects" and 2.4 item 2's layout). `tasks.list` with `all:
+   false` returns only rows whose `active` holds. With `all: true` it
+   also returns the projects that aren't active and the folders where a
+   non-shell agent runs with no plan (`listed: false`). The text output
+   prints the active rows; with `--all`, a line of dashes and then the
+   rest. `--json` returns what `tasks.list` returned.
+4. **Versions** (replaces section 3's table):
+
+   | What | From | To | Why |
+   | --- | --- | --- | --- |
+   | libflankr_proto | 0.5.18 | 0.5.19 | Additive: the `tasks` module, and an appended optional field on `AgentInfo`. |
+   | The daemon | 0.12.8 | 0.12.9, then 0.12.10 | Patch (held): the message times (step 2), then `tasks.list` and `flankr tasks` (step 3). |
+   | flankr-companion | 0.8.20 | 0.8.21 | Patch (held): `PLAN_FRESH_SECS` re-exported, its path unchanged. |
+   | The app | 0.8.17 | 0.8.18 | Patch (held): the shared score, the corrected times the daemon sends, and only active projects and plans shown. |
+
+5. **Open questions** (section 5), settled as recommended: no
+   `--follow`; the codex and agy readers keep the modification time; a
+   card doesn't show "file written"; the daemon doesn't learn the app's
+   swipes.
+6. **Step 4** (adds to it): items 1 and 2 in the app, with tests that a
+   project and a plan just over three days old aren't listed and that a
+   new signal brings each back. Its **Done when:** adds: projects and
+   plans older than three days don't appear.
