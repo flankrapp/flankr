@@ -79,6 +79,7 @@ fn agent(pane: &str, tab: u32) -> AgentInfo {
         working: false,
         last_activity: None,
         goal: None,
+        activity_source: None,
     }
 }
 

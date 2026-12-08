@@ -109,6 +109,7 @@ fn agent(children: Vec<ChildInfo>) -> AgentInfo {
         working: false,
         last_activity: None,
         goal: None,
+        activity_source: None,
     }
 }
 

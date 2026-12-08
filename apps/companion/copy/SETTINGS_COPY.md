@@ -963,6 +963,10 @@ amendment).
 
 - text: No plan is being worked on
 
+# [Copy] tasks_nothing_active
+
+- text: Nothing active in the last 3 days.
+
 # [Copy] tasks_not_on_a_plan
 
 - text: Not on a plan

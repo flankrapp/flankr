@@ -666,3 +666,16 @@ These changes came before the app had version numbers.
   page; when you come back with it on, the voices load from there. It
   asks again at start and when you leave Settings until access is on, and
   never while *Voice* is off.
+
+## 0.8.18 — 2026-12-08
+
+**Changed**
+- Active tasks lists only the projects and plans with something new in
+  the last three days. The dotted line, the quieter projects below it
+  and the folds on project headings are gone; with nothing new, it says
+  "Nothing active in the last 3 days."
+- In a project, a plan an agent is working on now comes first.
+
+**Fixed**
+- Idle agents no longer show activity from when nothing was said: times
+  come from their last message.
