@@ -27,6 +27,7 @@
 
 #[cfg(feature = "cpal")]
 mod devices;
+mod ding;
 #[cfg(feature = "morph")]
 mod morph;
 mod playback;
@@ -43,6 +44,7 @@ use libvoicexn::models::{ModelRoots, NotFound};
 use libvoicexn::stt::SttWorker;
 use libvoicexn::tts::TtsWorker;
 
+pub use ding::Ding;
 pub use libvoicexn;
 pub use playback::Playback;
 pub use pump::{Action, AudioEvent};

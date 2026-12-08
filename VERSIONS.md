@@ -1819,3 +1819,14 @@ Voice setting and shared models, step 1
 - Added: `AudioConfig::in_roots(&ModelRoots, Option<PathBuf>) ->
   Result<AudioConfig, NotFound>`, the models from the first complete copy
   of each in the roots.
+
+## flankr-audio 0.6.1 — 2026-12-07 (the commit tagged `flankr-audio-v0.6.1`)
+
+Voice setting and shared models, step 3
+(`docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md`).
+
+- Added: `Ding`, the built-in chime on a speaker with no voice session:
+  `Ding::spawn(Format) -> (Ding, Playback)`, `Ding::open_default()` with
+  `cpal`, `Ding::spawn_morph(Format) -> (Ding, libmorph::Source)` with
+  `morph`, and `Ding::ding()`. No model loads and no microphone is
+  opened.
