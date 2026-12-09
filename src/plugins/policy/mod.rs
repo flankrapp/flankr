@@ -776,25 +776,24 @@ impl PlanPolicy {
     /// The plans of `ctx`'s project, read again from its main checkout,
     /// in place of what was kept of them (plan 20261116_02, 2.3 item 4).
     ///
-    /// In a worktree, also its own plans, those the main checkout lacks,
-    /// as a project of their own (plan 20261116_02, the 2026-12-08 19:24
-    /// EST amendment, items 1 and 2).
+    /// Also each of its worktrees' own plans, those the main checkout
+    /// lacks, as a project of their own (plan 20261116_02, the 2026-12-08
+    /// 19:24 EST amendment, items 1 and 2).
     async fn read_plans(&self, ctx: &PluginCtx) {
         let checkout = worktree::checkout(ctx).await;
         let main = checkout.main.as_ref().unwrap_or(ctx);
         let (Ok(main_root), Ok(main_plans)) = (root_of(main), plans::list(main).await) else {
             return;
         };
-        let own = match &checkout.main {
-            Some(_) => match (root_of(ctx), plans::list(ctx).await) {
-                (Ok(root), Ok(plans)) => Some((root, own_plans(plans, &main_plans))),
-                _ => None,
-            },
-            None => None,
-        };
+        let mut own = Vec::new();
+        for wt in worktree::worktrees(main).await {
+            if let (Ok(root), Ok(plans)) = (root_of(&wt), plans::list(&wt).await) {
+                own.push((root, own_plans(plans, &main_plans)));
+            }
+        }
         let mut state = self.state.lock().unwrap();
         replace_plans(&mut state.plans_seen, &main_root, &main_plans);
-        if let Some((root, plans)) = own {
+        for (root, plans) in own {
             replace_plans(&mut state.plans_seen, &root, &plans);
         }
     }

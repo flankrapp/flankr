@@ -93,6 +93,32 @@ pub async fn checkout(ctx: &PluginCtx) -> Checkout {
     }
 }
 
+/// Contexts on the worktrees of `main`'s project, past the main checkout,
+/// each at its canonical folder; those git names but that are gone, or
+/// that `main` may not reach, are left out (plan 20261116_02, the
+/// 2026-12-08 19:24 EST amendment, item 1).
+pub async fn worktrees(main: &PluginCtx) -> Vec<PluginCtx> {
+    let out = match main.run_command("worktree_list", &[]).await {
+        Ok(out) => out,
+        Err(e) => {
+            log::debug!("[policy] git worktree list: {}", e.message);
+            return Vec::new();
+        }
+    };
+    porcelain_paths(&out.stdout)
+        .iter()
+        .skip(1)
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .filter_map(|p| match main.rooted_at(&p) {
+            Ok(ctx) => Some(ctx),
+            Err(e) => {
+                log::debug!("[policy] the worktree {}: {}", p.display(), e.message);
+                None
+            }
+        })
+        .collect()
+}
+
 /// The branch Work in a worktree makes for a plan: `plan/<YYYYMMDD_NN>`.
 pub fn branch_for(path: &str) -> Option<String> {
     let base = path.rsplit('/').next()?.strip_suffix(".md")?;

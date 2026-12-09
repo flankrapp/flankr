@@ -998,6 +998,19 @@ async fn a_worktrees_own_plans_are_its_own_project() {
     assert_eq!(mine["agents"][0]["pane_id"], "w1:p1", "{o}");
     let shared = row(PLAN_PATH);
     assert_eq!(shared["project"]["root"], e.root.display().to_string());
+    // Read from the main checkout too: its worktrees' own plans are read
+    // with it, though no pane is in the worktree.
+    let fresh = PlanPolicy::with_services(Arc::new(Fake::default()));
+    let main = ctx_in(&e.root, owner()).await;
+    let o = fresh.call("overview", json!({}), &main).await.unwrap();
+    assert!(
+        o["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == own && p["project"]["root"] == wt.display().to_string()),
+        "{o}"
+    );
     // A worktree with no plans of its own adds no project.
     std::fs::remove_file(wt.join(own)).unwrap();
     let o = e.policy.call("overview", json!({}), &c).await.unwrap();

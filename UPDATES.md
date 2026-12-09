@@ -551,3 +551,10 @@ These changes came before the program had version numbers.
   its own project, named by its folder (for example `flankr-desktop`),
   with those plans. An agent working in it counts for that project, not
   for the repository around it, in `flankr tasks` and on the phones.
+
+## 0.12.16 — 2026-12-08
+
+**Fixed**
+- A worktree with plans of its own shows as its own project even when
+  no agent pane sits in its folder: reading a project's plans now reads
+  each of its worktrees' own plans too.
