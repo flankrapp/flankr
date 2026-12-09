@@ -6196,3 +6196,20 @@ in one call and at startup"); it replaces the per-folder calls of the
   plugin's file reads held up the first requests in a test daemon on
   one thread.
 - Shipped as the daemon 0.12.12.
+
+## 2026-12-08 19:17 EST — the body wording that answers every open question, narrowed
+
+Plan: the plan questions plan (20261113_02), its 2026-12-08 19:16 EST
+amendment, item 2. Small departure (Rule 1.7):
+
+- The amendment's item 2 takes a body sentence containing `open
+  questions` and one of `answered`, `settled` or `approved`, with no
+  `not`. Read that way, the active plans home view plan's 01:52 EST
+  amendment ("shows "N open questions" when the plan has open questions
+  no amendment answered") answered its question 9, which it does not.
+- So the word must follow `open questions`, with only `are`, `were`,
+  `have`, `been`, `all` or `now` between: "open questions are settled
+  as recommended" answers every item; "are not settled" and the
+  sentence above answer nothing. The subject rule (`recommended
+  answers`) is as the amendment says.
+- Shipped as the daemon 0.12.14.
