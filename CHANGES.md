@@ -6262,6 +6262,12 @@ versions are tagged once: `flankr-app-v0.8.6` to `flankr-app-v0.8.21`
 elsewhere and are not moved (Critical Rule 5.1); the commits here with
 those versions stay untagged.
 
+## 2026-12-07 23:09 EST — The top bar's status (plan 20261207_03_TOP_BAR_STATUS_PLAN)
+
+New planned work, asked for by the owner: the overview's link line
+becomes a coloured connection dot at the left of the settings gear, and
+the voice line shows only while the voice models load and briefly after.
+
 ## 2026-12-08 20:43 EST — plugin extension points
 
 Plan: `docs/design/20261208_02_PLUGIN_EXTENSION_POINTS_PLAN.md`, approved
