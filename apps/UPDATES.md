@@ -694,3 +694,10 @@ These changes came before the app had version numbers.
   plans, instead of under Not on a plan. An agent working in a worktree
   that is its own project is shown under that project. Not on a plan
   keeps only the agents outside every listed project.
+
+## 0.8.21 — 2026-12-08
+
+**Fixed**
+- The arrow on a project's name opens an agent of that project. Before,
+  it could open an agent working in one of its worktrees that is shown
+  as a project of its own.

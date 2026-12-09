@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "companion"
-version = "0.8.20"
+version = "0.8.21"
 dependencies = [
  "android_logger",
  "base64 0.22.1",

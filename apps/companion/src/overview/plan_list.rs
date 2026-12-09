@@ -1146,7 +1146,7 @@ impl PlanList {
                     let item = match &project.project {
                         Some(pr) => {
                             // Its arrow opens its main agent (2.5).
-                            let main = project.main_agent(&self.agents).map(|a| a.pane_id.clone());
+                            let main = self.main_agent(project);
                             self.project_line(pr, main, 0.0, w)
                         }
                         None => self.rest_line(w),
@@ -2713,6 +2713,49 @@ impl PlanList {
             .map(|p| p.root.as_str())
             .filter(|root| !root.is_empty() && inside(root))
             .max_by_key(|root| root.trim_end_matches('/').len())
+    }
+
+    /// The agent a project title's arrow opens: of its plans' agents and
+    /// every agent whose project is this one by [`Self::home_root`] (its
+    /// herdr worktree, else its cwd; the deepest root), shells left out,
+    /// the one with the newest `last_activity`, else the least `idle_ms`
+    /// (plan 20261114_01's step 5, with plan 20261116_02's 2026-12-08
+    /// 19:24 and 19:42 EST amendments). `None` for Not on a plan and a
+    /// project with no agent.
+    fn main_agent(&self, project: &ProjectGroup) -> Option<String> {
+        let root = project.project.as_ref().map(|p| p.root.as_str())?;
+        let mut found: Vec<&AgentInfo> = Vec::new();
+        let linked = project
+            .plans
+            .iter()
+            .flat_map(|g| g.agents.iter().map(|(a, _)| a));
+        let here = self
+            .agents
+            .iter()
+            .filter(|a| !root.is_empty() && self.home_root(a) == Some(root));
+        for a in linked.chain(here) {
+            if a.agent != "shell" && !found.iter().any(|f| f.pane_id == a.pane_id) {
+                found.push(a);
+            }
+        }
+        found
+            .into_iter()
+            .min_by(|a, b| {
+                use std::cmp::Ordering::{Equal, Greater, Less};
+                let last = flankr_companion::policy::last_activity_secs;
+                match (last(a), last(b)) {
+                    (Some(x), Some(y)) => y.total_cmp(&x),
+                    (Some(_), None) => Less,
+                    (None, Some(_)) => Greater,
+                    (None, None) => match (a.idle_ms, b.idle_ms) {
+                        (Some(x), Some(y)) => x.cmp(&y),
+                        (Some(_), None) => Less,
+                        (None, Some(_)) => Greater,
+                        (None, None) => Equal,
+                    },
+                }
+            })
+            .map(|a| a.pane_id.clone())
     }
 
     /// A plan card's own signals (plan 20261207_01, the 01:57 EST
@@ -5229,6 +5272,20 @@ mod tests {
         // Active cards first, then compact ones (2.4 item 4): the session,
         // then the plan with no agent.
         assert!(desk < d1 && d1 < plan, "{:?}", l.order);
+        // flankr's arrow opens none of the worktree's agents, though d1's
+        // herdr folder is flankr's; the worktree's opens d1.
+        let projects = l.projects(&l.projects_order);
+        let main_of = |root: &str| {
+            projects
+                .iter()
+                .find(|p| p.key() == root)
+                .and_then(|p| l.main_agent(p))
+        };
+        assert_ne!(main_of("/r/flankr").as_deref(), Some("d1"));
+        assert_eq!(
+            main_of("/r/flankr/.claude/worktrees/desk").as_deref(),
+            Some("d1")
+        );
         // p3, in no folder, stays in Not on a plan.
         let rest = at(&l, "rest").expect("p3 is on no plan");
         assert!(d1 < rest && rest < at(&l, "session:p3").unwrap());
