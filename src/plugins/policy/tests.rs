@@ -1011,6 +1011,32 @@ async fn a_worktrees_own_plans_are_its_own_project() {
             .any(|p| p["path"] == own && p["project"]["root"] == wt.display().to_string()),
         "{o}"
     );
+    // A pane whose herdr folder is the main checkout but whose herdr
+    // worktree is wt is a pane in wt (the 19:42 EST amendment, item 1).
+    let herdr = Arc::new(Fake {
+        state: e.fake.state.clone(),
+        panes: vec![overview::AgentPane {
+            cwd: Some(e.root.display().to_string()),
+            worktree: Some((wt.display().to_string(), Some("desktop".into()), None)),
+            ..pane("w1:p1", "claude")
+        }],
+        ..Fake::default()
+    });
+    let policy = PlanPolicy::with_services(herdr);
+    let in_main = ctx_in(&e.root, owner()).await;
+    policy
+        .on_card_summary(&card(3, &format!("Updated {own}."), "Done."), &in_main)
+        .await;
+    let o = policy.call("overview", json!({}), &in_main).await.unwrap();
+    let linked = o["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == own)
+        .cloned()
+        .unwrap_or_else(|| panic!("{o}"));
+    assert_eq!(linked["agents"][0]["pane_id"], "w1:p1", "{o}");
+    assert_eq!(linked["project"]["root"], wt.display().to_string());
     // A worktree with no plans of its own adds no project.
     std::fs::remove_file(wt.join(own)).unwrap();
     let o = e.policy.call("overview", json!({}), &c).await.unwrap();

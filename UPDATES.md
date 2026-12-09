@@ -565,3 +565,11 @@ These changes came before the program had version numbers.
 - An amendment that says "**Open questions** (section 5), settled as
   recommended" now counts as answering them: the match skips a
   parenthesis and bold marks. It is still a match on wording.
+
+## 0.12.18 — 2026-12-08
+
+**Changed**
+- An agent counts for the herdr worktree it works in, when herdr names
+  one, not for the folder its pane started in: `flankr tasks` counts it
+  for that worktree's project, and the plan policy links it to that
+  worktree's own plans.

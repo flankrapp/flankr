@@ -141,7 +141,7 @@ pub fn build(
         // The folders where an agent runs and no plan is shown.
         let mut folders: BTreeMap<&str, Vec<&AgentInfo>> = BTreeMap::new();
         for a in agents.iter().filter(|a| a.agent != "shell") {
-            let Some(cwd) = a.cwd.as_deref() else {
+            let Some(cwd) = folder(a) else {
                 continue;
             };
             if roots.keys().any(|root| in_root(cwd, root)) {
@@ -190,7 +190,7 @@ fn project_row(
         .iter()
         .flat_map(|p| p.agents.iter())
         .filter_map(|l| by_pane(&l.pane_id));
-    let inside = agents.iter().filter(|a| a.cwd.as_deref().is_some_and(mine));
+    let inside = agents.iter().filter(|a| folder(a).is_some_and(mine));
     for a in linked.chain(inside) {
         if a.agent != "shell" && !here.iter().any(|h| h.pane_id == a.pane_id) {
             here.push(a);
@@ -295,6 +295,16 @@ fn agent_signal(a: &AgentInfo, wall: f64) -> Option<Found> {
     let mut found = Found::new(SignalKind::LastActivity, at, false, &a.pane_id);
     found.source = a.activity_source.clone();
     Some(found)
+}
+
+/// The folder `a` works in: its herdr worktree's path, else its `cwd`
+/// (plan 20261116_02, the 2026-12-08 19:42 EST amendment, item 1).
+fn folder(a: &AgentInfo) -> Option<&str> {
+    a.worktree
+        .as_ref()
+        .map(|w| w.path.as_str())
+        .filter(|p| !p.is_empty())
+        .or(a.cwd.as_deref())
 }
 
 /// The deepest of `roots` that holds `cwd`.

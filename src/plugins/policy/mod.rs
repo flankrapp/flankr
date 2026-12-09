@@ -714,6 +714,11 @@ impl Plugin for PlanPolicy {
 
     /// 2.4, after the quiet time of the 22:17 EST amendment, item 7.
     async fn on_card_summary(&self, event: &CardSummaryEvent, ctx: &PluginCtx) {
+        // A pane started in the main checkout and working in one of its
+        // worktrees, as herdr names it, is a pane in that worktree (plan
+        // 20261116_02, the 2026-12-08 19:42 EST amendment, item 1).
+        let in_worktree = self.herdr_worktree(&event.pane.pane_id, ctx).await;
+        let ctx = in_worktree.as_ref().unwrap_or(ctx);
         let settings = Settings::of(ctx.config());
         // 2.8 item 2: a worktree's pane works on the main checkout's plans.
         let checkout = worktree::checkout(ctx).await;
@@ -773,6 +778,28 @@ impl Plugin for PlanPolicy {
 }
 
 impl PlanPolicy {
+    /// A context in the worktree herdr says pane `pane_id` works in, when
+    /// that is a worktree git names for `ctx`'s project and not `ctx`'s
+    /// own folder.
+    async fn herdr_worktree(&self, pane_id: &str, ctx: &PluginCtx) -> Option<PluginCtx> {
+        let services = self.services.as_ref()?;
+        let path = services
+            .agent_panes()
+            .await
+            .into_iter()
+            .find(|p| p.pane_id == pane_id)?
+            .worktree?
+            .0;
+        let path = std::fs::canonicalize(path).ok()?;
+        if ctx.project().ok()?.root == path {
+            return None;
+        }
+        worktree::worktrees(ctx)
+            .await
+            .into_iter()
+            .find(|w| w.project().is_ok_and(|p| p.root == path))
+    }
+
     /// The plans of `ctx`'s project, read again from its main checkout,
     /// in place of what was kept of them (plan 20261116_02, 2.3 item 4).
     ///
@@ -864,7 +891,14 @@ impl PlanPolicy {
         if params.get("all_projects").and_then(Value::as_bool) == Some(true) {
             let mut seen = std::collections::BTreeSet::new();
             for pane in panes.iter().filter(|p| p.agent != "shell") {
-                let Some(cwd) = pane.cwd.as_deref() else {
+                // Its folder: its herdr worktree, else its cwd (the 19:42
+                // EST amendment, item 1).
+                let Some(cwd) = pane
+                    .worktree
+                    .as_ref()
+                    .map(|w| w.0.as_str())
+                    .or(pane.cwd.as_deref())
+                else {
                     continue;
                 };
                 if !seen.insert(cwd.to_string()) {
