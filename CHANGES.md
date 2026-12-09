@@ -6246,3 +6246,18 @@ so the commits here carry no tags, with the same versions and the same
 `VERSIONS.md`, `UPDATES.md` and `apps/UPDATES.md` entries. The app's
 0.8.15 takes libmorph 0.13.3 (libmobile 0.5.11, with the QR reader on
 libtextcode 0.1.0) and libmorph-build 0.5.9 with its features unchanged.
+
+## 2026-12-08 20:36 EST — the version tags on this branch's commits
+
+This corrects the entries of 2026-12-07 02:14 and 14:47 EST and
+2026-12-08 20:32 EST, which say the commits applied here from another
+branch carry no tags. None of those tags had been pushed, so each now
+names the commit on this branch that changes its version, and the
+versions are tagged once: `flankr-app-v0.8.6` to `flankr-app-v0.8.21`
+(0.8.3 to 0.8.5 were never on this branch), `v0.12.6` to `v0.12.19`,
+`flankr-companion-v0.8.18` to `flankr-companion-v0.8.21`,
+`flankr-audio-v0.5.0` to `flankr-audio-v0.6.2`, `libherdr-v0.3.3` and
+`libflankr_proto-v0.5.19`. Three earlier tags, `libflankr_proto-v0.5.18`,
+`libflankr-v0.1.0` and `flankr-companion-v0.8.17`, had been pushed
+elsewhere and are not moved (Critical Rule 5.1); the commits here with
+those versions stay untagged.
