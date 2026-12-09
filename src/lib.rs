@@ -1,5 +1,6 @@
 //! `flankr` — Voice-native CLI and LLM tool-calling bridge for `herdr`.
 
+pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod core;

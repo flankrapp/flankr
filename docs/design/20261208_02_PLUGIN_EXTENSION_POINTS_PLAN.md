@@ -1,7 +1,7 @@
 ---
 title: Plugin extension points, plugin halves from other crates registered through a callback, and a plugin's drawer
 date: 2026-12-08
-status: Draft
+status: In implementation
 covers:
   - "The daemon's extension point: `flankr::plugins::registry::extend`,
     a callback that adds daemon halves after the built-in ones, and the
@@ -176,3 +176,10 @@ Each step is one package per commit (Critical Rule 3.1).
      - opening the session drawer closes it, and the other way round;
      - `PluginOut::preview` opens the preview and closes the drawer;
    - `drawer_tests.rs` passes unchanged.
+
+## Amendment — 2026-12-08 20:46 EST: implementation started
+
+Implementation has started with step 1, and this document is now
+immutable (Critical Rule 1.5). It changes only on the owner's explicit
+instruction. The owner approved it on 2026-12-08 ("approve the plugin
+plan we just discussed and start implementing it").

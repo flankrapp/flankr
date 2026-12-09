@@ -1,5 +1,8 @@
 //! The built-in plugins, a fixed list built at start
-//! (docs/design/20261028_04_PLUGINS_PLAN.md, decision 3.1, items 1–3).
+//! (docs/design/20261028_04_PLUGINS_PLAN.md, decision 3.1, items 1–3),
+//! and after them those a crate that depends on this one registers with
+//! [`extend`] before it runs [`crate::cli::main`]
+//! (docs/design/20261208_02_PLUGIN_EXTENSION_POINTS_PLAN.md, decision 1).
 //!
 //! Every entry's name is checked: a well-formed package name, under
 //! `dev.flankr.plugins.` (other names are reserved for later), and unique.
@@ -10,13 +13,27 @@
 //! one.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::{Plugin, agent_tool_name, is_agent_tool_name};
 use crate::llm::ReadPattern;
 
 /// flankr's own plugins are named under this.
 pub const OWN_PREFIX: &str = "dev.flankr.plugins.";
+
+/// A function that gives plugins to list after the built-in ones.
+pub type Extension = fn() -> Vec<Arc<dyn Plugin>>;
+
+/// The functions [`extend`] registered, in their order.
+static EXTRA: Mutex<Vec<Extension>> = Mutex::new(Vec::new());
+
+/// Lists the plugins `add` gives after the built-in ones, and after any
+/// registered before it. Called before the daemon starts; a plugin whose
+/// namespace or tool names clash with one listed earlier is left out and
+/// logged, as a built-in one would be.
+pub fn extend(add: Extension) {
+    EXTRA.lock().unwrap_or_else(|e| e.into_inner()).push(add);
+}
 
 /// The built-in plugins, checked.
 pub fn builtin() -> Vec<Arc<dyn Plugin>> {
@@ -44,7 +61,17 @@ fn declared_with(policy: Option<Arc<dyn super::policy::Services>>) -> Vec<Arc<dy
         Some(services) => super::policy::PlanPolicy::with_services(services),
         None => super::policy::PlanPolicy::new(),
     };
-    vec![Arc::new(super::planning::Planning), Arc::new(policy)]
+    let builtin: Vec<Arc<dyn Plugin>> = vec![Arc::new(super::planning::Planning), Arc::new(policy)];
+    let extra = EXTRA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    with_extensions(builtin, &extra)
+}
+
+/// `builtin`, then what each of `extra` gives, in order.
+fn with_extensions(mut builtin: Vec<Arc<dyn Plugin>>, extra: &[Extension]) -> Vec<Arc<dyn Plugin>> {
+    for add in extra {
+        builtin.extend(add());
+    }
+    builtin
 }
 
 /// `plugins` with the bad entries left out, and why each was.
@@ -181,6 +208,25 @@ mod tests {
         assert_eq!(builtin()[0].ns(), "dev.flankr.plugins.planning");
         assert_eq!(builtin()[1].ns(), "dev.flankr.plugins.policy");
         assert_eq!(builtin()[1].name(), "Plan policy");
+    }
+
+    #[test]
+    fn extensions_come_after_the_builtin_ones_and_a_clash_is_left_out() {
+        fn one() -> Vec<Arc<dyn Plugin>> {
+            vec![Arc::new(TestPlugin::named("dev.flankr.plugins.extra"))]
+        }
+        fn clash() -> Vec<Arc<dyn Plugin>> {
+            vec![Arc::new(TestPlugin::named("dev.flankr.plugins.planning"))]
+        }
+        let builtin = declared();
+        let n = builtin.len();
+        let (kept, problems) = check(with_extensions(builtin, &[one, clash]));
+        assert_eq!(kept.len(), n + 1);
+        assert_eq!(kept[0].ns(), "dev.flankr.plugins.planning");
+        assert_eq!(kept[0].name(), "Planning");
+        assert_eq!(kept[n].ns(), "dev.flankr.plugins.extra");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("twice"), "{problems:?}");
     }
 
     #[test]
