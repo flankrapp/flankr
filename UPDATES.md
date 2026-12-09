@@ -573,3 +573,11 @@ These changes came before the program had version numbers.
   one, not for the folder its pane started in: `flankr tasks` counts it
   for that worktree's project, and the plan policy links it to that
   worktree's own plans.
+
+## 0.12.19 — 2026-12-08
+
+**Changed**
+- A worktree is its own project only while a session is on it (herdr
+  names it as the session's worktree) and it has plans of its own.
+  The plans of a worktree no session is on, such as one only subagents
+  use, are listed under the project it belongs to.

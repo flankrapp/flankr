@@ -933,10 +933,12 @@ async fn a_pane_in_a_worktree_works_on_the_main_checkouts_plans() {
     assert_eq!(d["worktree"], serde_json::Value::Null);
 }
 
-/// Plan 20261116_02, the 2026-12-08 19:24 EST amendment, items 1 to 3:
-/// a worktree's plans the main checkout lacks are a project of its own,
-/// named by its folder, and a pane there links to them; the plans in both
-/// stay with the main checkout.
+/// Plan 20261116_02, the 2026-12-08 19:24 EST amendment, as 19:42 and
+/// 19:49 EST amend it: a worktree's plans the main checkout lacks are a
+/// project of its own, named by its folder, while a session's herdr
+/// worktree is it, and a pane there links to them; with no session on
+/// it, they are under the parent project; the plans in both stay with
+/// the main checkout.
 #[tokio::test]
 async fn a_worktrees_own_plans_are_its_own_project() {
     if crate::git::binary().is_none() {
@@ -977,13 +979,7 @@ async fn a_worktrees_own_plans_are_its_own_project() {
         "---\ntitle: Desktop only\nstatus: Draft\n---\n\n## Steps\n\n1. **One.**\n",
     )
     .unwrap();
-    let c = ctx_in(&wt, owner()).await;
-    // Its reply names the worktree's own plan.
-    e.policy
-        .on_card_summary(&card(9, &format!("Updated {own}."), "Done."), &c)
-        .await;
-    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
-    let row = |path: &str| {
+    let row = |o: &serde_json::Value, path: &str| {
         o["plans"]
             .as_array()
             .unwrap()
@@ -992,25 +988,18 @@ async fn a_worktrees_own_plans_are_its_own_project() {
             .cloned()
             .unwrap_or_else(|| panic!("{path}: {o}"))
     };
-    let mine = row(own);
-    assert_eq!(mine["project"]["root"], wt.display().to_string(), "{o}");
-    assert_eq!(mine["project"]["name"], "proj-desktop");
-    assert_eq!(mine["agents"][0]["pane_id"], "w1:p1", "{o}");
-    let shared = row(PLAN_PATH);
-    assert_eq!(shared["project"]["root"], e.root.display().to_string());
-    // Read from the main checkout too: its worktrees' own plans are read
-    // with it, though no pane is in the worktree.
-    let fresh = PlanPolicy::with_services(Arc::new(Fake::default()));
+    // No session on the worktree (one only subagents use): its own plan
+    // is under the parent project (the 19:49 EST amendment, item 2).
+    let c = ctx_in(&wt, owner()).await;
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    let mine = row(&o, own);
+    assert_eq!(mine["project"]["root"], e.root.display().to_string(), "{o}");
     let main = ctx_in(&e.root, owner()).await;
+    let fresh = PlanPolicy::with_services(Arc::new(Fake::default()));
     let o = fresh.call("overview", json!({}), &main).await.unwrap();
-    assert!(
-        o["plans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["path"] == own && p["project"]["root"] == wt.display().to_string()),
-        "{o}"
-    );
+    assert_eq!(row(&o, own)["project"]["name"], "proj", "{o}");
+    let shared = row(&o, PLAN_PATH);
+    assert_eq!(shared["project"]["root"], e.root.display().to_string());
     // A pane whose herdr folder is the main checkout but whose herdr
     // worktree is wt is a pane in wt (the 19:42 EST amendment, item 1).
     let herdr = Arc::new(Fake {
@@ -1028,18 +1017,19 @@ async fn a_worktrees_own_plans_are_its_own_project() {
         .on_card_summary(&card(3, &format!("Updated {own}."), "Done."), &in_main)
         .await;
     let o = policy.call("overview", json!({}), &in_main).await.unwrap();
-    let linked = o["plans"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["path"] == own)
-        .cloned()
-        .unwrap_or_else(|| panic!("{o}"));
+    let linked = row(&o, own);
     assert_eq!(linked["agents"][0]["pane_id"], "w1:p1", "{o}");
-    assert_eq!(linked["project"]["root"], wt.display().to_string());
-    // A worktree with no plans of its own adds no project.
+    // A session on it: its own project, named by its folder (items 1
+    // and 4).
+    assert_eq!(linked["project"]["root"], wt.display().to_string(), "{o}");
+    assert_eq!(linked["project"]["name"], "proj-desktop");
+    assert_eq!(
+        row(&o, PLAN_PATH)["project"]["root"],
+        e.root.display().to_string()
+    );
+    // A worktree with no plans of its own adds no project (item 3).
     std::fs::remove_file(wt.join(own)).unwrap();
-    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    let o = policy.call("overview", json!({}), &in_main).await.unwrap();
     assert!(
         o["plans"]
             .as_array()

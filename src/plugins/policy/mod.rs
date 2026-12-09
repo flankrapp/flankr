@@ -804,25 +804,52 @@ impl PlanPolicy {
     /// in place of what was kept of them (plan 20261116_02, 2.3 item 4).
     ///
     /// Also each of its worktrees' own plans, those the main checkout
-    /// lacks, as a project of their own (plan 20261116_02, the 2026-12-08
-    /// 19:24 EST amendment, items 1 and 2).
+    /// lacks: as a project of their own while a session's herdr worktree
+    /// is that worktree, else under the main checkout's root (plan
+    /// 20261116_02, the 2026-12-08 19:49 EST amendment, items 1, 2 and
+    /// 4).
     async fn read_plans(&self, ctx: &PluginCtx) {
         let checkout = worktree::checkout(ctx).await;
         let main = checkout.main.as_ref().unwrap_or(ctx);
         let (Ok(main_root), Ok(main_plans)) = (root_of(main), plans::list(main).await) else {
             return;
         };
-        let mut own = Vec::new();
+        let on = self.session_worktrees().await;
+        let mut under_main = main_plans.clone();
+        let mut projects: Vec<(String, Vec<plans::PlanDoc>)> = Vec::new();
         for wt in worktree::worktrees(main).await {
-            if let (Ok(root), Ok(plans)) = (root_of(&wt), plans::list(&wt).await) {
-                own.push((root, own_plans(plans, &main_plans)));
+            let (Ok(root), Ok(plans)) = (root_of(&wt), plans::list(&wt).await) else {
+                continue;
+            };
+            let own = own_plans(plans, &main_plans);
+            if on.contains(&root) {
+                projects.push((root, own));
+            } else {
+                under_main.extend(own);
+                projects.push((root, Vec::new()));
             }
         }
         let mut state = self.state.lock().unwrap();
-        replace_plans(&mut state.plans_seen, &main_root, &main_plans);
-        for (root, plans) in own {
-            replace_plans(&mut state.plans_seen, &root, &plans);
+        for (root, plans) in &projects {
+            replace_plans(&mut state.plans_seen, root, plans);
         }
+        replace_plans(&mut state.plans_seen, &main_root, &under_main);
+    }
+
+    /// The canonical folders of the herdr worktrees sessions are on.
+    async fn session_worktrees(&self) -> Vec<String> {
+        let Some(services) = &self.services else {
+            return Vec::new();
+        };
+        services
+            .agent_panes()
+            .await
+            .into_iter()
+            .filter(|p| p.agent != "shell")
+            .filter_map(|p| p.worktree)
+            .filter_map(|w| std::fs::canonicalize(w.0).ok())
+            .map(|p| p.display().to_string())
+            .collect()
     }
 }
 
