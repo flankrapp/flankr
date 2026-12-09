@@ -450,3 +450,30 @@ In implementation`, built for the Active plans home view plan's
 2026-11-13 01:52 EST amendment, item 6, which needs the count. Steps 2
 to 4 are not started. From now on this document changes only on the
 owner's explicit instruction; departures go to `CHANGES.md`.
+
+## Amendment — 2026-12-08 19:16 EST: more wordings that answer every question
+
+The owner approved this on 2026-12-08 ("yes, approve it and fix it
+(note this is a heursitic and may not catch all cases)"). It adds to
+decision 2's **Answered** item, as narrowed by the `CHANGES.md` addendum
+on the plan questions plan's step 1 (a subject answers every item only
+on `answers:` or `owner's answers`, not on any use of "answers").
+
+An amendment that names no question numbers also answers every item
+when:
+
+1. its subject contains `recommended answers` (as in "approved with the
+   recommended answers"); or
+2. a sentence of its body, outside fences, contains `open questions`
+   and one of `answered`, `settled` or `approved`, and has no `not`
+   (as in "Section 6's open questions are settled as recommended"; "the
+   open questions are not settled yet" answers nothing).
+
+The numbers an amendment names still win over both, as before.
+
+This is a heuristic over the words plans use. It finds the wordings
+above and those decision 2 already lists, and may miss others; a plan
+whose answers it misses still shows its questions as open until an
+amendment says so in one of these ways. Found in libvoicexn's shared
+models folder plan, whose 2026-12-07 21:15 EST amendment settled its
+five open questions in both of these ways and was not recognised.
