@@ -590,3 +590,36 @@ This amendment adds to the 2026-12-08 19:24 EST amendment, and replaces
 `flankr-desktop`) is under the `flankr-desktop` project at the top,
 not under Not on a plan, and `flankr tasks` counts it for
 `flankr-desktop`.
+
+## Amendment — 2026-12-08 19:49 EST: a worktree is its own project only while a session is on it
+
+The owner said, on 2026-12-08: "subagents working on a worktree stay in
+the parent project" and "it's when the session is on a worktree (the
+field we added to libherdr) that we count it as a different project",
+and approved this ("yes, approve it"). It replaces item 1 of the
+2026-12-08 19:24 EST amendment, and the part of its item 2 that lists a
+worktree's plans under the worktree's own project.
+
+1. **A worktree is its own project** only when both hold: a session's
+   herdr worktree (`AgentInfo::worktree`, the field herdr's
+   `worktree.list` fills, the 19:42 EST amendment's item 1) names it;
+   and its `docs/design/` has plans whose file names the main
+   checkout's lacks. Its root and name are as the 19:24 EST amendment's
+   item 1 says, and its plans are those missing from the main checkout.
+2. **Every other worktree stays in the parent project.** A worktree no
+   session is on, such as one only subagents work in, is part of the
+   project whose main checkout it belongs to. Its plans the main
+   checkout lacks are listed under that parent project, so a plan a
+   subagent drafts in a worktree shows where its parent session works.
+3. **A worktree a session is on with no plans of its own** stays under
+   its parent project too; a project with no plans is not listed (the
+   overview carries projects only through their plans).
+4. **Reading.** When the policy reads a project's plans, it reads the
+   main checkout and each of its worktrees; a worktree's own plans go
+   under the worktree's root when a session is on it, else under the
+   main checkout's root. The daemon goes from 0.12.18 to 0.12.19
+   (patch, held). The app is unchanged.
+
+**Done when:** on the Mac mini, `flankr tasks` lists `flankr-desktop`
+(a session is on it) and no project for a worktree only subagents use;
+a plan only in such a worktree is counted under its parent project.
