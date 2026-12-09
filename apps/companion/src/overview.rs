@@ -1,5 +1,6 @@
 //! The overview, the home screen (plan 20261023_04, as amended at 17:04
-//! and 18:07 EDT). From the top: the title and the status lines; then the
+//! and 18:07 EDT). From the top: the title, and the voice line or a note
+//! while one shows (docs/design/20261207_03_TOP_BAR_STATUS_PLAN.md); then the
 //! agent cards ([`CardGrid`]), scrolling as one list; then, above the
 //! bottom row, its prompt cards ([`Prompts`], plan 20261027_03): Gemini's
 //! pinned card, or its two bars while a message is taken, and the message
@@ -36,7 +37,7 @@ pub mod gear;
 pub mod panel_shader;
 pub mod plan_list;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flankr_companion::Speaker;
 use libcontrols::{DrawContext, Rect};
@@ -120,9 +121,80 @@ struct Heading {
 const TITLE_PT: f32 = 32.0;
 const STATUS_PT: f32 = 15.0;
 
+/// How long "voice ready" shows once both models have loaded (the top bar
+/// status plan, 2.2.2).
+pub const VOICE_READY_SHOWN: Duration = Duration::from_secs(3);
+
+/// The voice line under the title (the top bar status plan, 2.2): shown
+/// only while the voice models load, for a moment after, and when one
+/// failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiceStatus {
+    /// From the audio session's start until both models have loaded (or
+    /// one has failed): which have.
+    Loading { stt: bool, tts: bool },
+    /// Both loaded: "voice ready" until then.
+    Ready { until: Instant },
+    /// A model failed to load: a warning until the session starts again.
+    Failed,
+    /// No line: no session (*Voice* off), or after "voice ready".
+    #[default]
+    None,
+}
+
+/// A voice model, as it loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceModel {
+    Stt,
+    Tts,
+}
+
+impl VoiceStatus {
+    /// An audio session has started: its models load.
+    pub fn loading() -> Self {
+        VoiceStatus::Loading {
+            stt: false,
+            tts: false,
+        }
+    }
+
+    /// `model` has loaded at `now`: "voice ready" for
+    /// [`VOICE_READY_SHOWN`] after the second of them. Otherwise
+    /// unchanged: a failure stays.
+    pub fn loaded(self, model: VoiceModel, now: Instant) -> Self {
+        let VoiceStatus::Loading { mut stt, mut tts } = self else {
+            return self;
+        };
+        match model {
+            VoiceModel::Stt => stt = true,
+            VoiceModel::Tts => tts = true,
+        }
+        if stt && tts {
+            VoiceStatus::Ready {
+                until: now + VOICE_READY_SHOWN,
+            }
+        } else {
+            VoiceStatus::Loading { stt, tts }
+        }
+    }
+
+    /// Its line at `now`, and its colour's role: none past "voice ready"'s
+    /// time.
+    pub fn line(&self, now: Instant) -> Option<(&'static str, crate::theme::Role)> {
+        use crate::theme::Role;
+        match *self {
+            VoiceStatus::Loading { .. } => Some(("loading voices\u{2026}", Role::Dim)),
+            VoiceStatus::Ready { until } if now < until => Some(("voice ready", Role::Dim)),
+            VoiceStatus::Failed => Some(("voice models missing", Role::Warn)),
+            VoiceStatus::Ready { .. } | VoiceStatus::None => None,
+        }
+    }
+}
+
 pub struct Overview {
     layout: Layout,
-    status: Vec<String>,
+    /// The voice line, in its colour (the top bar status plan, 2.2).
+    line: Option<(String, [f32; 4])>,
     note: Option<(String, [f32; 4])>,
     agents: Vec<AgentInfo>,
     pending: Vec<String>,
@@ -180,7 +252,7 @@ impl Overview {
     pub fn new() -> Self {
         Overview {
             layout: Layout::default(),
-            status: Vec::new(),
+            line: None,
             note: None,
             agents: Vec::new(),
             pending: Vec::new(),
@@ -258,11 +330,17 @@ impl Overview {
         }
     }
 
-    /// The status line (the sound; the link is the title bar's dot, the
-    /// top bar status plan, 2.1), and a pairing note or an error under it.
-    pub fn set_status(&mut self, status: Vec<String>, note: Option<(String, [f32; 4])>) {
-        if status != self.status || note != self.note {
-            self.status = status;
+    /// The voice line, when it shows (the top bar status plan, 2.2; the
+    /// link is the title bar's dot, 2.1), and a pairing note or an error
+    /// under it: each takes a line under the title while it shows, and
+    /// the cards move down by it (2.3).
+    pub fn set_status(
+        &mut self,
+        line: Option<(String, [f32; 4])>,
+        note: Option<(String, [f32; 4])>,
+    ) {
+        if line != self.line || note != self.note {
+            self.line = line;
             self.note = note;
             self.settle();
         }
@@ -477,19 +555,9 @@ impl Overview {
             color: theme().text,
         });
         y += TITLE_PT * s * 1.25;
-        for line in &self.status {
+        for (text, color) in self.line.iter().chain(&self.note) {
             headings.push(Heading {
-                text: line.clone(),
-                x: None,
-                y,
-                px: STATUS_PT * s,
-                color: theme().dim,
-            });
-            y += STATUS_PT * s * 1.35;
-        }
-        if let Some((note, color)) = &self.note {
-            headings.push(Heading {
-                text: note.clone(),
+                text: text.clone(),
                 x: None,
                 y,
                 px: STATUS_PT * s,
@@ -936,7 +1004,7 @@ mod tests {
     fn overview(n: u32) -> Overview {
         let mut o = Overview::new();
         o.set_layout(PHONE);
-        o.set_status(vec!["connected to m4".into(), "tap to talk".into()], None);
+        o.set_status(Some(("voice ready".into(), theme().dim)), None);
         let agents = (1..=n)
             .map(|t| agent(&format!("p{t}"), "w1", t, None))
             .collect();
@@ -993,7 +1061,7 @@ mod tests {
         };
         let give = |o: &mut Overview| {
             o.set_status(
-                vec!["connected to m4".into(), "tap to talk".into()],
+                Some(("voice ready".into(), theme().dim)),
                 Some((
                     "pairing failed".into(),
                     theme().get(crate::theme::Role::Warn),
@@ -1108,6 +1176,106 @@ mod tests {
 
     fn history(o: &Overview) -> &crate::prompt::History {
         o.prompts().gemini().history()
+    }
+
+    /// The top bar status plan, 2.2.1 and 2.2.2: "loading voices…" until
+    /// both models load, in either order; then "voice ready".
+    #[test]
+    fn loading_voices_until_both_models_load() {
+        let t = Instant::now();
+        for (first, second) in [
+            (VoiceModel::Stt, VoiceModel::Tts),
+            (VoiceModel::Tts, VoiceModel::Stt),
+        ] {
+            let v = VoiceStatus::loading();
+            assert_eq!(v.line(t).unwrap().0, "loading voices\u{2026}");
+            let v = v.loaded(first, t);
+            assert_eq!(v.line(t).unwrap().0, "loading voices\u{2026}");
+            // The same model again is not the second.
+            assert_eq!(v.loaded(first, t), v);
+            let v = v.loaded(second, t);
+            assert_eq!(v.line(t), Some(("voice ready", crate::theme::Role::Dim)));
+        }
+    }
+
+    /// 2.2.2: "voice ready" for 3 seconds after the second model, then
+    /// nothing.
+    #[test]
+    fn voice_ready_is_gone_after_3_seconds() {
+        let t = Instant::now();
+        let v = VoiceStatus::loading()
+            .loaded(VoiceModel::Stt, t)
+            .loaded(VoiceModel::Tts, t);
+        assert_eq!(
+            v,
+            VoiceStatus::Ready {
+                until: t + VOICE_READY_SHOWN
+            }
+        );
+        assert!(v.line(t + Duration::from_millis(2999)).is_some());
+        assert_eq!(v.line(t + Duration::from_secs(3)), None);
+        assert_eq!(v.line(t + Duration::from_secs(60)), None);
+    }
+
+    /// 2.2.3: a model that fails gives a warning line that stays, whatever
+    /// loads after it, until the session starts again.
+    #[test]
+    fn a_failed_voice_model_stays() {
+        let t = Instant::now();
+        let v = VoiceStatus::Failed;
+        let line = Some(("voice models missing", crate::theme::Role::Warn));
+        assert_eq!(v.line(t), line);
+        let v = v.loaded(VoiceModel::Tts, t).loaded(VoiceModel::Stt, t);
+        assert_eq!(v, VoiceStatus::Failed);
+        assert_eq!(v.line(t + Duration::from_secs(3600)), line);
+        // A new session loads again.
+        assert_eq!(
+            VoiceStatus::loading().line(t).unwrap().0,
+            "loading voices\u{2026}"
+        );
+    }
+
+    /// 2.2.5: with *Voice* off no session starts, and there is no line;
+    /// a model's late load does not bring one.
+    #[test]
+    fn no_voice_line_with_voice_off() {
+        let t = Instant::now();
+        let v = VoiceStatus::default();
+        assert_eq!(v, VoiceStatus::None);
+        assert_eq!(v.line(t), None);
+        assert_eq!(v.loaded(VoiceModel::Stt, t).loaded(VoiceModel::Tts, t), v);
+    }
+
+    /// 2.3: nothing between the title and the divider without a line; a
+    /// voice line or a note takes one line, and the cards move down by it.
+    #[test]
+    fn the_cards_top_with_and_without_a_line() {
+        let mut o = overview(3);
+        let with_line = o.grid().viewport().y;
+        assert_eq!(o.headings.len(), 2, "the title and the voice line");
+        o.set_status(None, None);
+        let without = o.grid().viewport().y;
+        assert_eq!(o.headings.len(), 1, "the title alone");
+        let line = STATUS_PT * PHONE.scale * 1.35;
+        assert!((with_line - without - line).abs() < 0.01);
+        // From under the title: the divider 4 pt under the title's line.
+        let title = &o.headings[0];
+        let divider = o.divider_y.unwrap();
+        assert!(
+            (divider - (title.y + TITLE_PT * PHONE.scale * 1.25 + 4.0 * PHONE.scale)).abs() < 0.01
+        );
+        // A note alone takes the line.
+        let warn = theme().get(crate::theme::Role::Warn);
+        o.set_status(None, Some(("pairing failed".into(), warn)));
+        assert!((o.grid().viewport().y - with_line).abs() < 0.01);
+        // Both: two lines.
+        o.set_status(
+            Some(("voice models missing".into(), warn)),
+            Some(("pairing failed".into(), warn)),
+        );
+        assert!((o.grid().viewport().y - without - 2.0 * line).abs() < 0.01);
+        assert_eq!(o.headings[1].text, "voice models missing");
+        assert_eq!(o.headings[1].color, warn);
     }
 
     #[test]

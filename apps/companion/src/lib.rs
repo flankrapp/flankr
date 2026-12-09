@@ -108,7 +108,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use flankr_audio::libvoicexn::config::SttQuant;
-use flankr_audio::libvoicexn::vad::GateState;
 use flankr_audio::{AudioConfig, AudioEvent, AudioSession};
 use flankr_companion::{
     Companion, CompanionConfig, Dictation, DictationPhase, Event, FileKeyStore, Input, KeyStore,
@@ -140,7 +139,7 @@ use crate::keys::VaultKeyStore;
 use crate::markdown_view::{CodeFace, Face, Faces};
 use crate::menu::{Choice, Menu};
 use crate::notify::Notifier;
-use crate::overview::{Overview, OverviewHit, Panel};
+use crate::overview::{Overview, OverviewHit, Panel, VoiceModel, VoiceStatus};
 use crate::plugins::{Outgoing, Plugins, Screen as PluginScreen};
 use crate::prompt::keyboard::{FocusedPrompt, Ime, KeyboardRoute, PromptScreen, Typing};
 use crate::prompt::{MessagePrompt, PromptKind, Prompts, Sent};
@@ -339,8 +338,9 @@ pub struct App {
     link_state: titlebar::LinkState,
     /// A tap on the dot shows `link` under it until then (2.1.4).
     link_tip: Option<Instant>,
-    /// The audio, for the second.
-    sound: String,
+    /// The voice line: shown while the models load, "voice ready" for a
+    /// moment after, and a failure (the top bar status plan, 2.2).
+    voice: VoiceStatus,
     /// A server is stored, so a disconnect is a retry, not "not paired".
     paired: bool,
     /// The confirmation being asked, or the last one, with its outcome,
@@ -963,7 +963,7 @@ impl App {
         let (Some(capture), Some(output)) = (ctx.audio().capture_format(), ctx.audio().format())
         else {
             log::warn!("audio: no capture or no output");
-            self.sound = "no audio device".into();
+            self.voice = VoiceStatus::None;
             return;
         };
         log::info!(
@@ -996,7 +996,7 @@ impl App {
             Some(ctx.audio().add_source(source)),
         );
         self.audio = Some(session);
-        self.sound = "loading the voice\u{2026}".into();
+        self.voice = VoiceStatus::loading();
     }
 
     /// The voice session while *Voice* is on, the ding alone while it is
@@ -1157,11 +1157,8 @@ impl App {
             }
         }
         self.ding = None;
-        self.sound = if self.settings.voice_enabled {
-            String::new()
-        } else {
-            "voice off".into()
-        };
+        // No session, no line: with *Voice* off it never shows (2.2.5).
+        self.voice = VoiceStatus::None;
     }
 
     /// The desktop's voice session on the default devices, or on the
@@ -1171,7 +1168,7 @@ impl App {
         match AudioSession::open_default(self.audio_config.clone()) {
             Ok(session) => {
                 self.audio = Some(session);
-                self.sound = "loading the voice\u{2026}".into();
+                self.voice = VoiceStatus::loading();
             }
             // No microphone (a Mac mini): the replies can still be heard.
             Err(e) => {
@@ -1184,11 +1181,11 @@ impl App {
                     Ok((session, mic)) => {
                         self.audio = Some(session);
                         self._mic = Some(mic);
-                        self.sound = format!("no microphone ({e})");
+                        self.voice = VoiceStatus::loading();
                     }
                     Err(e) => {
                         log::error!("audio: {e}");
-                        self.sound = format!("no audio: {e}");
+                        self.voice = VoiceStatus::None;
                     }
                 }
             }
@@ -4706,11 +4703,12 @@ impl App {
             }
             AudioEvent::SttLoaded { load_ms } => {
                 log::info!("audio: STT loaded in {load_ms} ms");
-                self.sound = "ready".into();
+                self.voice = self.voice.loaded(VoiceModel::Stt, Instant::now());
             }
+            // The full error is in the log (2.2.3).
             AudioEvent::SttLoadFailed(e) => {
                 log::error!("audio: STT: {e}");
-                self.sound = format!("STT model missing: {e}");
+                self.voice = VoiceStatus::Failed;
             }
             AudioEvent::TtsLoaded {
                 load_ms,
@@ -4718,6 +4716,7 @@ impl App {
                 names,
             } => {
                 log::info!("audio: TTS loaded in {load_ms} ms, {voices} voices");
+                self.voice = self.voice.loaded(VoiceModel::Tts, Instant::now());
                 self.voices = Some(names);
                 if let Some(screen) = &mut self.settings_screen {
                     screen.set_voices(self.voices.clone());
@@ -4729,18 +4728,12 @@ impl App {
             }
             AudioEvent::TtsLoadFailed(e) => {
                 log::error!("audio: TTS: {e}");
-                self.sound = format!("TTS model missing: {e}");
+                self.voice = VoiceStatus::Failed;
             }
             AudioEvent::Partial(text) => self.set_partial(Some(text)),
-            AudioEvent::Gate(state) => {
-                self.sound = match state {
-                    GateState::Idle => "ready",
-                    GateState::Armed => "listening\u{2026}",
-                    GateState::Open => "hearing",
-                    GateState::Closing => "finishing",
-                }
-                .into();
-            }
+            // The gate's states are not status text: the record button
+            // shows listening (2.2.4).
+            AudioEvent::Gate(_) => {}
             AudioEvent::Speed { step_ms, dropped } => {
                 log::debug!("audio: STT step {step_ms:.1} ms, dropped {dropped}");
             }
@@ -5418,14 +5411,12 @@ impl App {
                 screen.show_details(id, flash);
             }
         }
-        // Without the microphone, nothing listens: the sound line says so.
-        let sound = if !self.settings.voice_enabled {
-            "voice off".to_string()
-        } else if self.settings.microphone() {
-            self.sound.clone()
-        } else {
-            "microphone off".to_string()
-        };
+        // The voice line while it shows (the top bar status plan, 2.2):
+        // nothing for the microphone or the gate.
+        let voice = self
+            .voice
+            .line(Instant::now())
+            .map(|(text, role)| (text.to_string(), theme().get(role)));
         self.layout = layout;
         self.menu.set_layout(layout);
         if !self.pairing() {
@@ -5449,7 +5440,7 @@ impl App {
                 .note
                 .as_ref()
                 .map(|(t, r)| (t.clone(), theme().get(*r)));
-            o.set_status(vec![sound.clone()], note);
+            o.set_status(voice.clone(), note);
             o.set_card(self.card.as_ref().map(|c| Panel {
                 lines: c.lines(),
                 confirm: c.asks().then_some(c.confirm_id),
@@ -5569,7 +5560,10 @@ impl App {
             (self.pairing.lines(&layout, note, now), None)
         };
         let view = View {
-            status: vec![self.link.clone(), sound],
+            status: vec![
+                self.link.clone(),
+                voice.map(|(text, _)| text).unwrap_or_default(),
+            ],
             code,
             field: self.field.clone(),
             field_focused: self.field_focused,
@@ -5892,7 +5886,7 @@ impl MorphApp for App {
             link: "starting\u{2026}".into(),
             link_state: titlebar::LinkState::default(),
             link_tip: None,
-            sound: "waiting for the microphone\u{2026}".into(),
+            voice: VoiceStatus::None,
             paired: false,
             card: None,
             pairing: remotes::Pairing::default(),
@@ -6075,7 +6069,7 @@ impl MorphApp for App {
         // Not in the scripted tests, which must not open the Mac's devices.
         #[cfg(not(target_os = "android"))]
         if cfg!(test) {
-            app.sound = "no audio in tests".into();
+            app.voice = VoiceStatus::None;
         }
 
         if let Some(text) = args.pair.as_deref() {

@@ -701,3 +701,12 @@ These changes came before the app had version numbers.
 - The arrow on a project's name opens an agent of that project. Before,
   it could open an agent working in one of its worktrees that is shown
   as a project of its own.
+
+## 0.8.22 — 2026-12-09
+
+**Changed**
+- The connection status is a small coloured dot beside the settings
+  gear: green when connected, amber while connecting, red when not
+  connected. Tap it to read the details.
+- The voice status shows only while the voices load, and "voice ready"
+  for a moment after.
