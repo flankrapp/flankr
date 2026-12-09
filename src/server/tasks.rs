@@ -127,9 +127,15 @@ pub fn build(
                 .push(plan);
         }
     }
+    let all_roots: Vec<&str> = roots.keys().copied().collect();
     let mut rows: Vec<TaskRow> = roots
         .iter()
-        .map(|(root, (name, plans))| project_row(root, name, plans, agents, confirm_open, wall))
+        .map(|(root, (name, plans))| {
+            // An agent's project is the deepest root holding its folder
+            // (plan 20261116_02, the 2026-12-08 19:24 EST amendment, item 5).
+            let mine = |cwd: &str| deepest_root(cwd, &all_roots) == Some(*root);
+            project_row(root, name, plans, agents, &mine, confirm_open, wall)
+        })
         .collect();
     if all {
         // The folders where an agent runs and no plan is shown.
@@ -174,6 +180,7 @@ fn project_row(
     name: &str,
     plans: &[&Plan],
     agents: &[AgentInfo],
+    mine: &dyn Fn(&str) -> bool,
     confirm_open: &dyn Fn(u64) -> bool,
     wall: f64,
 ) -> TaskRow {
@@ -183,9 +190,7 @@ fn project_row(
         .iter()
         .flat_map(|p| p.agents.iter())
         .filter_map(|l| by_pane(&l.pane_id));
-    let inside = agents
-        .iter()
-        .filter(|a| a.cwd.as_deref().is_some_and(|cwd| in_root(cwd, root)));
+    let inside = agents.iter().filter(|a| a.cwd.as_deref().is_some_and(mine));
     for a in linked.chain(inside) {
         if a.agent != "shell" && !here.iter().any(|h| h.pane_id == a.pane_id) {
             here.push(a);
@@ -290,6 +295,15 @@ fn agent_signal(a: &AgentInfo, wall: f64) -> Option<Found> {
     let mut found = Found::new(SignalKind::LastActivity, at, false, &a.pane_id);
     found.source = a.activity_source.clone();
     Some(found)
+}
+
+/// The deepest of `roots` that holds `cwd`.
+fn deepest_root<'a>(cwd: &str, roots: &[&'a str]) -> Option<&'a str> {
+    roots
+        .iter()
+        .filter(|r| in_root(cwd, r))
+        .max_by_key(|r| r.trim_end_matches('/').len())
+        .copied()
 }
 
 /// Whether `cwd` is `root` or lies under it.

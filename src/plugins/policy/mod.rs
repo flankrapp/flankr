@@ -730,6 +730,7 @@ impl Plugin for PlanPolicy {
             goal.as_deref(),
             checkout.main.as_ref().unwrap_or(ctx),
             &checkout,
+            ctx,
         )
         .await;
         if self.paused() {
@@ -774,16 +775,39 @@ impl Plugin for PlanPolicy {
 impl PlanPolicy {
     /// The plans of `ctx`'s project, read again from its main checkout,
     /// in place of what was kept of them (plan 20261116_02, 2.3 item 4).
+    ///
+    /// In a worktree, also its own plans, those the main checkout lacks,
+    /// as a project of their own (plan 20261116_02, the 2026-12-08 19:24
+    /// EST amendment, items 1 and 2).
     async fn read_plans(&self, ctx: &PluginCtx) {
         let checkout = worktree::checkout(ctx).await;
-        let ctx = checkout.main.as_ref().unwrap_or(ctx);
-        if let Ok(root) = root_of(ctx)
-            && let Ok(plans) = plans::list(ctx).await
-        {
-            let mut state = self.state.lock().unwrap();
+        let main = checkout.main.as_ref().unwrap_or(ctx);
+        let (Ok(main_root), Ok(main_plans)) = (root_of(main), plans::list(main).await) else {
+            return;
+        };
+        let own = match &checkout.main {
+            Some(_) => match (root_of(ctx), plans::list(ctx).await) {
+                (Ok(root), Ok(plans)) => Some((root, own_plans(plans, &main_plans))),
+                _ => None,
+            },
+            None => None,
+        };
+        let mut state = self.state.lock().unwrap();
+        replace_plans(&mut state.plans_seen, &main_root, &main_plans);
+        if let Some((root, plans)) = own {
             replace_plans(&mut state.plans_seen, &root, &plans);
         }
     }
+}
+
+/// A worktree's own plans: those of `worktree` whose file the main
+/// checkout's `main` lacks (plan 20261116_02, the 2026-12-08 19:24 EST
+/// amendment, item 1).
+fn own_plans(worktree: Vec<plans::PlanDoc>, main: &[plans::PlanDoc]) -> Vec<plans::PlanDoc> {
+    worktree
+        .into_iter()
+        .filter(|p| !main.iter().any(|m| m.path == p.path))
+        .collect()
 }
 
 /// `root`'s plans in `seen` replaced by `plans`, as just read: the
@@ -874,6 +898,7 @@ impl PlanPolicy {
         goal: Option<&str>,
         ctx: &PluginCtx,
         checkout: &worktree::Checkout,
+        pane_ctx: &PluginCtx,
     ) {
         let Ok(root) = root_of(ctx) else {
             return;
@@ -885,7 +910,17 @@ impl PlanPolicy {
             .into_iter()
             .filter(|t| t.project_root == root)
             .collect();
-        let plans = plans::list(ctx).await.unwrap_or_default();
+        let mut plans = plans::list(ctx).await.unwrap_or_default();
+        // A worktree's own plans too, under its own root (plan
+        // 20261116_02, the 2026-12-08 19:24 EST amendment, item 2).
+        let mut own: Option<(String, Vec<String>)> = None;
+        if checkout.main.is_some()
+            && let (Ok(r), Ok(theirs)) = (root_of(pane_ctx), plans::list(pane_ctx).await)
+        {
+            let theirs = own_plans(theirs, &plans);
+            own = Some((r, theirs.iter().map(|p| p.path.clone()).collect()));
+            plans.extend(theirs);
+        }
         let mut found: Option<(plans::PlanDoc, &'static str)> =
             rules::match_plan(event, goal, &tasks, &plans).map(|(p, by)| {
                 (
@@ -938,9 +973,13 @@ impl PlanPolicy {
         };
         let changed = {
             let mut state = self.state.lock().unwrap();
+            let seen_root = match &own {
+                Some((r, paths)) if paths.contains(&plan.path) => r,
+                _ => &root,
+            };
             state
                 .plans_seen
-                .insert(plan.path.clone(), overview::PlanSeen::of(&root, &plan));
+                .insert(plan.path.clone(), overview::PlanSeen::of(seen_root, &plan));
             let session = state
                 .sessions
                 .entry(event.pane.pane_id.clone())

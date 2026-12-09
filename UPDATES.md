@@ -543,3 +543,11 @@ These changes came before the program had version numbers.
   says its "open questions are settled", no longer shows its open
   questions as still open in `flankr tasks`, the plans list and on the
   phones. This is a match on common wordings and may miss others.
+
+## 0.12.15 — 2026-12-08
+
+**Changed**
+- A worktree whose `docs/design/` has plans the main checkout lacks is
+  its own project, named by its folder (for example `flankr-desktop`),
+  with those plans. An agent working in it counts for that project, not
+  for the repository around it, in `flankr tasks` and on the phones.

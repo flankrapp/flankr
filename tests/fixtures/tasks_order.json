@@ -1,9 +1,15 @@
 {
-  "about": "One overview and one agents list, at one wall clock, for the tasks CLI plan's step 4 cross-check: the daemon's tasks.list and the app's Active tasks list these projects in this order (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md, 2.2 and step 4).",
+  "about": "One overview and one agents list, at one wall clock, for the tasks CLI plan's step 4 cross-check: the daemon's tasks.list and the app's Active tasks list these projects in this order (docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md, 2.2 and step 4). The worktree wt is a project inside outer's root: its agent counts for wt alone (docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md, the 2026-12-08 19:24 EST amendment, item 5).",
   "wall": "2026-11-14T20:01:00Z",
-  "order": ["/r/busy", "/r/idle", "/r/recent", "/r/task", "/r/alpha", "/r/beta"],
+  "order": ["/r/busy", "/r/outer/.claude/worktrees/wt", "/r/idle", "/r/recent", "/r/task", "/r/alpha", "/r/beta", "/r/outer"],
   "overview": {
     "plans": [
+      {"path": "/r/outer/docs/design/OUTER_PLAN.md", "title": "Outer", "status": "Draft",
+       "updated_at": "2026-11-12T06:00:00Z",
+       "project": {"root": "/r/outer", "name": "outer"}, "agents": []},
+      {"path": "/r/outer/.claude/worktrees/wt/docs/design/WT_PLAN.md", "title": "Worktree",
+       "status": "Draft", "updated_at": "2026-11-12T06:00:00Z",
+       "project": {"root": "/r/outer/.claude/worktrees/wt", "name": "wt"}, "agents": []},
       {"path": "/r/stale/docs/design/STALE_PLAN.md", "title": "Stale", "status": "Draft",
        "updated_at": "2026-11-05T10:00:00Z",
        "project": {"root": "/r/stale", "name": "stale"}, "agents": []},
@@ -33,6 +39,8 @@
      "cwd": "/r/busy/src", "working": true, "last_activity": "2026-11-01T00:00:00Z"},
     {"pane_id": "i1", "agent": "claude", "status": "idle", "focused": false,
      "cwd": "/r/idle", "last_activity": "2026-11-14T12:00:00Z"},
+    {"pane_id": "w1", "agent": "claude", "status": "idle", "focused": false,
+     "cwd": "/r/outer/.claude/worktrees/wt/src", "last_activity": "2026-11-14T15:00:00Z"},
     {"pane_id": "s1", "agent": "shell", "status": "idle", "focused": false,
      "cwd": "/r/stale"}
   ]

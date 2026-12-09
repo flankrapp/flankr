@@ -933,6 +933,84 @@ async fn a_pane_in_a_worktree_works_on_the_main_checkouts_plans() {
     assert_eq!(d["worktree"], serde_json::Value::Null);
 }
 
+/// Plan 20261116_02, the 2026-12-08 19:24 EST amendment, items 1 to 3:
+/// a worktree's plans the main checkout lacks are a project of its own,
+/// named by its folder, and a pane there links to them; the plans in both
+/// stay with the main checkout.
+#[tokio::test]
+async fn a_worktrees_own_plans_are_its_own_project() {
+    if crate::git::binary().is_none() {
+        return;
+    }
+    let e = env();
+    git(&e.root, &["init", "-q", "-b", "main"]);
+    git(&e.root, &["add", "."]);
+    git(
+        &e.root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
+    );
+    let wt = e.root.parent().unwrap().join("proj-desktop");
+    git(
+        &e.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "desktop",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let wt = std::fs::canonicalize(&wt).unwrap();
+    let own = "docs/design/20261208_01_DESKTOP_ONLY_PLAN.md";
+    std::fs::write(
+        wt.join(own),
+        "---\ntitle: Desktop only\nstatus: Draft\n---\n\n## Steps\n\n1. **One.**\n",
+    )
+    .unwrap();
+    let c = ctx_in(&wt, owner()).await;
+    // Its reply names the worktree's own plan.
+    e.policy
+        .on_card_summary(&card(9, &format!("Updated {own}."), "Done."), &c)
+        .await;
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    let row = |path: &str| {
+        o["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("{path}: {o}"))
+    };
+    let mine = row(own);
+    assert_eq!(mine["project"]["root"], wt.display().to_string(), "{o}");
+    assert_eq!(mine["project"]["name"], "proj-desktop");
+    assert_eq!(mine["agents"][0]["pane_id"], "w1:p1", "{o}");
+    let shared = row(PLAN_PATH);
+    assert_eq!(shared["project"]["root"], e.root.display().to_string());
+    // A worktree with no plans of its own adds no project.
+    std::fs::remove_file(wt.join(own)).unwrap();
+    let o = e.policy.call("overview", json!({}), &c).await.unwrap();
+    assert!(
+        o["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["project"]["root"] != wt.display().to_string()),
+        "{o}"
+    );
+}
+
 #[tokio::test]
 async fn worktree_create_only_for_an_approver() {
     let e = env();
