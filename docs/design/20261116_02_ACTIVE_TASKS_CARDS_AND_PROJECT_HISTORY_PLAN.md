@@ -555,3 +555,38 @@ judged against the main checkout's plans, as 2.8 item 2 says.
 with its own plans and agents, and `flankr` without them; and Active
 tasks on the MacBook shows `flankr-desktop` as a project, in the same
 order.
+
+## Amendment — 2026-12-08 19:42 EST: an agent's folder is its herdr worktree; projects take their unlinked agents
+
+The owner reported, on the MacBook: "Claude in flankr: flankr-desktop
+is showing up in the not on a plan section, it should be grouped with
+the active projects at the top", and approved this ("yes, approve it").
+herdr gives an agent started in the main checkout that main checkout as
+its `cwd`, and names the worktree it works in as `worktree`
+(`AgentInfo::worktree`, plan 20261112_03's 21:58 EST amendment, item 4).
+This amendment adds to the 2026-12-08 19:24 EST amendment, and replaces
+2.4 item 5's rule that every agent on no plan is under Not on a plan.
+
+1. **An agent's folder is its herdr worktree's path** when the daemon
+   reports one, else its `cwd`. It is the folder the 19:24 EST
+   amendment's item 5 takes the deepest project root of, in
+   `tasks.list` and in the app's project score; and the policy links
+   the agent's pane (20261112_03, 2.2 item 2) as a pane in that folder,
+   so a pane working in a worktree with plans of its own is linked
+   against them.
+2. **A listed project takes its unlinked agents.** An agent on no plan
+   whose folder lies in a listed project's root (the deepest, by item
+   1) is shown under that project, as its session card, after the
+   project's plans and goal cards. Not on a plan keeps only the agents
+   in no listed project. This also moves an unlinked agent in a main
+   checkout under its project.
+3. **Versions.** The daemon goes from 0.12.17 to 0.12.18 (patch, held)
+   for item 1; the app from 0.8.19 to 0.8.20 (patch, held) for items 1
+   and 2. Where the grouping is in flankr-companion, it goes from 0.8.21
+   to 0.8.22 (patch, held), raised with the owner before it is
+   committed.
+
+**Done when:** on the MacBook, this session's card (in
+`flankr-desktop`) is under the `flankr-desktop` project at the top,
+not under Not on a plan, and `flankr tasks` counts it for
+`flankr-desktop`.
