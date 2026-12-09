@@ -6261,3 +6261,19 @@ versions are tagged once: `flankr-app-v0.8.6` to `flankr-app-v0.8.21`
 `libflankr-v0.1.0` and `flankr-companion-v0.8.17`, had been pushed
 elsewhere and are not moved (Critical Rule 5.1); the commits here with
 those versions stay untagged.
+
+## 2026-12-08 20:43 EST — plugin extension points
+
+Plan: `docs/design/20261208_02_PLUGIN_EXTENSION_POINTS_PLAN.md`, approved
+by the owner. Plugins can be built in crates of their own:
+
+- A callback in the daemon (`registry::extend`) and one in the app
+  (`companion::ext::extend`) add their halves after the built-in ones.
+- The daemon's command line moves into `flankr::cli`. The app gets
+  `companion::run` and `companion::android_run`, and its `android_main`
+  is behind a default feature, `android-entry`.
+- The build scripts take the package to build.
+- A plugin can open a drawer of its own from an icon beside the ≡, and
+  can ask for the built-in preview.
+
+Nothing the user or the person running `flankr` sees changes.
