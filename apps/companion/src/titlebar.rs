@@ -18,6 +18,15 @@
 //! A plugin cannot send a glyph: its icon names one of the app's
 //! ([`glyph_of`]), and a name the app does not know is drawn as the
 //! label's first letter in a ring.
+//!
+//! The connection dot ([`ConnectionDot`], docs/design/
+//! 20261207_03_TOP_BAR_STATUS_PLAN.md, 2.1) stands immediately at the left
+//! of the gear, or of the ⋮ when the gear has moved into its menu, on the
+//! screens with the gear. It is not a registered icon: it does not count
+//! towards [`MAX_ICONS`] and never moves into the menu. A tap on it shows
+//! the link's text under it ([`draw_tip`]).
+
+use std::time::Duration;
 
 use libcontrols::{DrawContext, Rect};
 use libmsdf::drawlist::DrawList;
@@ -26,7 +35,7 @@ use crate::agent::{Row, Terminal, draw_row, fill, term_h};
 use crate::menu::Kebab;
 use crate::overview::Gear;
 use crate::plugins::{MenuEntry, Screen};
-use crate::theme::theme;
+use crate::theme::{Role, theme};
 
 /// The most icons before the ⋮.
 pub const MAX_ICONS: usize = 4;
@@ -179,42 +188,186 @@ pub fn overflow(mut icons: Vec<Icon>) -> (Vec<Icon>, Vec<Icon>) {
     (icons, moved)
 }
 
+/// The connection's state, as the dot shows it (the top bar status plan,
+/// 2.1.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkState {
+    /// After `Event::Connected`, until `Disconnected`: green.
+    Connected,
+    /// Paired, from start until the first `Connected`; after a
+    /// `Disconnected` with a retry scheduled; while pairing: amber.
+    #[default]
+    Connecting,
+    /// Not paired; a `Disconnected` with no retry; a pairing that failed:
+    /// red.
+    Failed,
+}
+
+impl LinkState {
+    /// At start: connecting when a server is stored, else not paired.
+    pub fn at_start(paired: bool) -> Self {
+        if paired {
+            LinkState::Connecting
+        } else {
+            LinkState::Failed
+        }
+    }
+
+    /// After `Event::Disconnected { retry_in_ms }`: amber while a retry is
+    /// scheduled, red with none or when not paired.
+    pub fn disconnected(paired: bool, retry_in_ms: u32) -> Self {
+        if paired && retry_in_ms > 0 {
+            LinkState::Connecting
+        } else {
+            LinkState::Failed
+        }
+    }
+
+    /// Its colour's role in the theme.
+    pub fn role(self) -> Role {
+        match self {
+            LinkState::Connected => Role::Green,
+            LinkState::Connecting => Role::Yellow,
+            LinkState::Failed => Role::Red,
+        }
+    }
+}
+
+/// How long a tap on the dot shows the link's text (2.1.4).
+pub const TIP_SHOWN: Duration = Duration::from_secs(3);
+/// The tip's text size, in points: the old status lines'.
+pub const TIP_PT: f32 = 15.0;
+
+/// The connection dot: a filled circle in its state's colour, centred in
+/// its touch target, on the title line's centre (2.1.2). It does not blink
+/// or pulse (2.1.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConnectionDot {
+    pub state: LinkState,
+    /// The touch target.
+    pub rect: Rect,
+}
+
+impl ConnectionDot {
+    /// The touch target's side, in points.
+    pub const SIZE: f32 = 28.0;
+    /// The circle's diameter, in points.
+    pub const DIAMETER: f32 = 8.0;
+
+    /// The dot whose target's right edge is at `right`, centred on `cy`,
+    /// at scale `s`.
+    pub fn place(state: LinkState, right: f32, cy: f32, s: f32) -> Self {
+        let side = Self::SIZE * s;
+        ConnectionDot {
+            state,
+            rect: Rect::new(right - side, cy - side * 0.5, side, side),
+        }
+    }
+
+    /// Whether a tap at `(x, y)` is on it.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.rect.contains([x, y])
+    }
+
+    /// The circle, no ring and no label.
+    pub fn draw(&self, list: &mut DrawList, s: f32) {
+        let [cx, cy] = self.rect.center();
+        let d = Self::DIAMETER * s;
+        fill(
+            list,
+            Rect::new(cx - d * 0.5, cy - d * 0.5, d, d),
+            theme().get(self.state.role()),
+            d * 0.5,
+        );
+    }
+}
+
+/// The link's text under the dot at `dot` (2.1.4): a card-coloured box with
+/// the text in the theme's text colour, kept inside `[0, width]`.
+pub fn draw_tip(list: &mut DrawList, ctx: &DrawContext, dot: Rect, text: &str, width: f32, s: f32) {
+    let [rect, text_at] = tip_rects(ctx, dot, text, width, s);
+    fill(list, rect, theme().card, 6.0 * s);
+    ctx.draw_text(list, text, text_at.pos(), TIP_PT * s, theme().text);
+}
+
+/// The tip's box, and where its text starts (its size unused): under the
+/// dot, centred on it where it fits, else against the screen's edge.
+fn tip_rects(ctx: &DrawContext, dot: Rect, text: &str, width: f32, s: f32) -> [Rect; 2] {
+    let px = TIP_PT * s;
+    let (pad_x, pad_y) = (10.0 * s, 6.0 * s);
+    let w = ctx.text_advance(text, px) + 2.0 * pad_x;
+    let h = px * 1.35 + 2.0 * pad_y;
+    let edge = 8.0 * s;
+    let x = (dot.center()[0] - w * 0.5).min(width - edge - w).max(edge);
+    let y = dot.y + dot.h + 4.0 * s;
+    [
+        Rect::new(x, y, w, h),
+        Rect::new(x + pad_x, y + pad_y, 0.0, 0.0),
+    ]
+}
+
 /// A screen's title bar: its icons as placed, the ⋮ and what moved into
-/// its menu.
+/// its menu, and the connection dot on the screens with the gear.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bar {
     pub icons: Vec<(Icon, Rect)>,
     pub kebab: Kebab,
     pub moved: Vec<Icon>,
+    pub dot: Option<ConnectionDot>,
 }
 
 impl Bar {
     /// The bar of `registered` icons, placed right to left from the left
-    /// of `kebab`, on its line, at scale `s`.
-    pub fn new(kebab: Kebab, registered: Vec<Icon>, s: f32) -> Bar {
+    /// of `kebab`, on its line, at scale `s`; with `dot`, the connection
+    /// dot immediately at the left of the gear, or of the ⋮ when the gear
+    /// is in its menu, and the icons before it further left.
+    pub fn new(kebab: Kebab, registered: Vec<Icon>, dot: Option<LinkState>, s: f32) -> Bar {
         let (shown, moved) = overflow(registered);
         let side = Kebab::SIZE * s;
         let r = kebab.rect;
         let y = r.y + (r.h - side) * 0.5;
-        let n = shown.len();
-        let icons = shown
-            .into_iter()
-            .enumerate()
-            .map(|(i, icon)| {
-                let x = r.x - (n - i) as f32 * side;
-                (icon, Rect::new(x, y, side, side))
-            })
-            .collect();
+        let mut x = r.x;
+        let mut placed = Vec::with_capacity(shown.len());
+        let mut dot_placed = None;
+        for icon in shown.into_iter().rev() {
+            if let Some(state) = dot
+                && dot_placed.is_none()
+                && icon.source != Source::Settings
+            {
+                let d = ConnectionDot::place(state, x, r.center()[1], s);
+                x = d.rect.x;
+                dot_placed = Some(d);
+            }
+            x -= side;
+            placed.push((icon, Rect::new(x, y, side, side)));
+        }
+        if let Some(state) = dot
+            && dot_placed.is_none()
+        {
+            dot_placed = Some(ConnectionDot::place(state, x, r.center()[1], s));
+        }
+        placed.reverse();
         Bar {
-            icons,
+            icons: placed,
             kebab,
             moved,
+            dot: dot_placed,
         }
     }
 
     /// The icon a tap at `(x, y)` is on.
     pub fn icon_at(&self, x: f32, y: f32) -> Option<usize> {
         self.icons.iter().position(|(_, r)| r.contains([x, y]))
+    }
+
+    /// The left edge of what the bar draws: its first icon, the dot or
+    /// the ⋮.
+    pub fn left(&self) -> f32 {
+        self.icons
+            .iter()
+            .map(|(_, r)| r.x)
+            .chain(self.dot.map(|d| d.rect.x))
+            .fold(self.kebab.rect.x, f32::min)
     }
 
     /// Where `source`'s icon is, if it is in the bar.
@@ -238,6 +391,9 @@ impl Bar {
         let color = theme().text;
         for (icon, rect) in &self.icons {
             draw_icon(list, ctx, term, &icon.glyph, *rect, s, color, under);
+        }
+        if let Some(dot) = &self.dot {
+            dot.draw(list, s);
         }
         self.kebab.draw(list, s);
     }
@@ -382,7 +538,7 @@ mod tests {
             [crate::menu::SETTINGS]
         );
         // Placed right to left from the ⋮, each 42 pt, on its line.
-        let bar = Bar::new(KEBAB, registered(Screen::Agent, true, &p), 2.0);
+        let bar = Bar::new(KEBAB, registered(Screen::Agent, true, &p), None, 2.0);
         let rects: Vec<Rect> = bar.icons.iter().map(|(_, r)| *r).collect();
         assert_eq!(rects.len(), 4);
         assert_eq!(rects[3].x + rects[3].w, KEBAB.rect.x);
@@ -398,6 +554,103 @@ mod tests {
         assert_eq!(bar.icon_at(rects[1].x + 1.0, rects[1].y + 1.0), Some(1));
         assert_eq!(bar.icon_at(KEBAB.rect.x + 1.0, 101.0), None);
         assert!(bar.moved.is_empty());
+    }
+
+    /// The top bar status plan, 2.1.3: the colour for each event.
+    #[test]
+    fn the_dot_is_green_amber_or_red_for_each_event() {
+        // At start: paired is connecting, not paired is red.
+        assert_eq!(LinkState::at_start(true), LinkState::Connecting);
+        assert_eq!(LinkState::at_start(false), LinkState::Failed);
+        // A retry scheduled: amber; none, or not paired: red.
+        assert_eq!(LinkState::disconnected(true, 4000), LinkState::Connecting);
+        assert_eq!(LinkState::disconnected(true, 0), LinkState::Failed);
+        assert_eq!(LinkState::disconnected(false, 4000), LinkState::Failed);
+        assert_eq!(LinkState::Connected.role(), Role::Green);
+        assert_eq!(LinkState::Connecting.role(), Role::Yellow);
+        assert_eq!(LinkState::Failed.role(), Role::Red);
+        // Drawn as one 8 pt circle in its colour, centred in its 28 pt
+        // target.
+        let dot = ConnectionDot::place(LinkState::Connecting, 500.0, 142.0, 2.0);
+        assert_eq!((dot.rect.w, dot.rect.h), (56.0, 56.0));
+        assert_eq!(dot.rect.x + dot.rect.w, 500.0);
+        assert_eq!(dot.rect.center()[1], 142.0);
+        let mut list = DrawList::new();
+        dot.draw(&mut list, 2.0);
+        assert_eq!(list.instances.len(), 1, "no ring, no label");
+        assert_eq!(list.instances[0].color, theme().get(Role::Yellow));
+        assert_eq!(list.instances[0].size[0], 16.0);
+        assert!(dot.contains(dot.rect.x + 1.0, dot.rect.y + 1.0));
+        assert!(!dot.contains(dot.rect.x + dot.rect.w + 1.0, 142.0));
+    }
+
+    /// 2.1.1: immediately at the left of the gear; the icons before it
+    /// move left; it is not one of the registered icons.
+    #[test]
+    fn the_dot_is_at_the_left_of_the_gear() {
+        let p = [plans()];
+        let bar = Bar::new(
+            KEBAB,
+            registered(Screen::Overview, false, &p),
+            Some(LinkState::Connected),
+            2.0,
+        );
+        let dot = bar.dot.expect("the dot");
+        let gear = bar.rect_of(&Source::Settings).expect("the gear");
+        assert_eq!(gear.x + gear.w, KEBAB.rect.x);
+        assert_eq!(dot.rect.x + dot.rect.w, gear.x);
+        assert_eq!(dot.rect.w, ConnectionDot::SIZE * 2.0);
+        assert_eq!(dot.rect.center()[1], KEBAB.rect.center()[1]);
+        let plans = bar.icons[0].1;
+        assert_eq!(plans.x + plans.w, dot.rect.x);
+        assert_eq!(bar.icons.len(), 2);
+        assert_eq!(bar.left(), plans.x);
+        assert_eq!(bar.icon_at(dot.rect.x + 1.0, dot.rect.y + 1.0), None);
+        // Alone with the gear: the left of the bar is the dot.
+        let bar = Bar::new(
+            KEBAB,
+            registered(Screen::Agent, false, &[]),
+            Some(LinkState::Failed),
+            2.0,
+        );
+        assert_eq!(bar.left(), bar.dot.unwrap().rect.x);
+        // Without it, the bar is as before.
+        let none = Bar::new(KEBAB, registered(Screen::Overview, false, &p), None, 2.0);
+        assert!(none.dot.is_none());
+        assert_eq!(none.icons[0].1.x + none.icons[0].1.w, none.icons[1].1.x);
+    }
+
+    /// 2.1.1: with the gear in the ⋮ menu, at the left of the ⋮; four
+    /// icons still stand before it, so the dot is not counted.
+    #[test]
+    fn with_the_gear_in_the_menu_the_dot_is_at_the_left_of_the_kebab() {
+        let five: Vec<MenuEntry> = (1..=4).map(plugin).collect();
+        let bar = Bar::new(
+            KEBAB,
+            registered(Screen::Overview, false, &five),
+            Some(LinkState::Connecting),
+            2.0,
+        );
+        assert_eq!(ids(&bar.moved), [crate::menu::SETTINGS]);
+        assert_eq!(bar.icons.len(), MAX_ICONS);
+        let dot = bar.dot.expect("the dot");
+        assert_eq!(dot.rect.x + dot.rect.w, KEBAB.rect.x);
+        let last = bar.icons[3].1;
+        assert_eq!(last.x + last.w, dot.rect.x);
+    }
+
+    /// 2.1.4: the tip is under the dot and stays on the screen.
+    #[test]
+    fn the_tip_is_under_the_dot_and_on_the_screen() {
+        let ctx = DrawContext::default();
+        let dot = Rect::new(1000.0, 100.0, 56.0, 56.0);
+        let [tip, text] = tip_rects(&ctx, dot, "connected to mini", 1080.0, 2.0);
+        assert!(tip.y >= dot.y + dot.h);
+        assert!(tip.x >= 0.0 && tip.x + tip.w <= 1080.0);
+        assert!(text.x > tip.x && text.y > tip.y);
+        let mut list = DrawList::new();
+        draw_tip(&mut list, &ctx, dot, "connected to mini", 1080.0, 2.0);
+        assert_eq!(list.instances[0].color, theme().card);
     }
 
     #[test]

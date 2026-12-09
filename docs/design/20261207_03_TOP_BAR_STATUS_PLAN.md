@@ -1,7 +1,7 @@
 ---
 title: The top bar's status, a connection dot beside the gear and a voice line only while it loads
 date: 2026-12-07
-status: Draft
+status: In implementation
 covers: "The overview's two status lines under the title go. The connection becomes a small coloured dot in the title bar, at the left of the settings gear: green when connected, amber while connecting or retrying, red when not paired or the link has failed; a tap on it shows what the line used to say. The voice line shows only while the voice models load (\"loading voices…\"), then \"voice ready\" for three seconds, then nothing; a model that fails to load stays as a warning line."
 sources:
   - "The owner, 2026-12-07: \"write a new plan for the status lines in the top bar, it should only show loading voices... while they are actually loading, then voice ready for a short time after words. the connection status should be moved to an icon to the left of the settings gear, showing the status by color (green, amber, red) as a small dot\"."
@@ -148,3 +148,9 @@ nothing in it changes: the gate's states are no longer shown as text,
 and the dot shows on the agent view beside its gear as on the overview.
 The status stays `Draft` until the commit that implements step 1 sets
 `In implementation`.
+
+## Amendment — 2026-12-09 13:41 EST: implementation started
+
+Implementation has started with step 1, and this document is now
+immutable (Critical Rule 1.5). It changes only on the owner's explicit
+instruction.

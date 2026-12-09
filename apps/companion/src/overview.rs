@@ -258,8 +258,8 @@ impl Overview {
         }
     }
 
-    /// The status lines (the link and the sound), and a pairing note or an
-    /// error under them.
+    /// The status line (the sound; the link is the title bar's dot, the
+    /// top bar status plan, 2.1), and a pairing note or an error under it.
     pub fn set_status(&mut self, status: Vec<String>, note: Option<(String, [f32; 4])>) {
         if status != self.status || note != self.note {
             self.status = status;

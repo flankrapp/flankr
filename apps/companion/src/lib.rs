@@ -98,6 +98,8 @@ mod subagents_tests;
 pub mod terminal_keys;
 pub mod theme;
 pub mod titlebar;
+#[cfg(all(test, not(target_os = "android")))]
+mod top_bar_tests;
 pub mod ui;
 pub mod voice_models;
 
@@ -329,8 +331,14 @@ pub struct App {
     /// never fed.
     #[cfg(not(target_os = "android"))]
     _mic: Option<flankr_audio::libvoicexn::capture::Mic>,
-    /// The connection, for the first status line.
+    /// The connection, said by the tip of the title bar's dot and the
+    /// pairing screen's first status line.
     link: String,
+    /// The connection, as the dot's colour (the top bar status plan,
+    /// 2.1.3).
+    link_state: titlebar::LinkState,
+    /// A tap on the dot shows `link` under it until then (2.1.4).
+    link_tip: Option<Instant>,
     /// The audio, for the second.
     sound: String,
     /// A server is stored, so a disconnect is a retry, not "not paired".
@@ -705,13 +713,18 @@ impl PermissionOs for ContextPermissions<'_> {
 enum TitleTarget {
     Kebab,
     Icon(titlebar::Source),
+    /// The connection dot.
+    Dot,
 }
 
-/// The title bar's target at `(x, y)`: an icon, or the ⋮ while it takes
-/// taps.
+/// The title bar's target at `(x, y)`: an icon, the connection dot, or the
+/// ⋮ while it takes taps.
 fn title_target(bar: &Bar, x: f32, y: f32) -> Option<TitleTarget> {
     if let Some(i) = bar.icon_at(x, y) {
         return Some(TitleTarget::Icon(bar.icons[i].0.source.clone()));
+    }
+    if bar.dot.is_some_and(|d| d.contains(x, y)) {
+        return Some(TitleTarget::Dot);
     }
     bar.kebab.takes(x, y).then_some(TitleTarget::Kebab)
 }
@@ -926,6 +939,11 @@ impl App {
             Some(companion) => {
                 companion.send(Input::Pair(text.to_string()));
                 self.note = Some(("pairing\u{2026}".into(), Role::Muted));
+                // While pairing with no link up: amber (the top bar status
+                // plan, 2.1.3).
+                if !self.online {
+                    self.set_link_state(titlebar::LinkState::Connecting);
+                }
             }
             None => self.note = Some(("no key storage: cannot pair".into(), Role::Warn)),
         }
@@ -1237,6 +1255,7 @@ impl App {
                 self.blob = None;
                 log::info!("link: connected to {server}");
                 self.link = format!("connected to {server}");
+                self.set_link_state(titlebar::LinkState::Connected);
                 self.online = true;
                 self.retry_in = None;
                 self.drawer.content_mut().set_retry(None);
@@ -1257,6 +1276,7 @@ impl App {
                 } else {
                     "not paired \u{b7} paste a pairing URL below".into()
                 };
+                self.set_link_state(titlebar::LinkState::disconnected(self.paired, retry_in_ms));
             }
             Event::PairingWords {
                 server,
@@ -1333,6 +1353,10 @@ impl App {
             Event::PairFailed(why) => {
                 log::warn!("pairing: refused");
                 self.pairing.failed();
+                // A failed pairing with no link up: red (2.1.3).
+                if !self.online {
+                    self.set_link_state(titlebar::LinkState::Failed);
+                }
                 if self.camera_window() {
                     // The placeholder says why, and to scan a new code.
                     self.scanner.pair_failed(&why);
@@ -2333,7 +2357,11 @@ impl App {
             self.agent_menu_registered(),
             &self.plugins.icons(screen),
         );
-        let mut bar = Bar::new(kebab, icons, self.scale());
+        // The dot on the screens with the gear (the top bar status plan,
+        // 2.1.1), even when the gear is in the ⋮ menu.
+        let dot = matches!(screen, PluginScreen::Overview | PluginScreen::Agent)
+            .then_some(self.link_state);
+        let mut bar = Bar::new(kebab, icons, dot, self.scale());
         bar.kebab.dim = self.menu_items(screen, &bar).is_empty();
         Some((bar, screen))
     }
@@ -3328,6 +3356,25 @@ impl App {
     }
 
     /// Whether it listens for the general agent, on both screens' cards.
+    /// The dot's state: the screens with the dot draw again when it
+    /// changes.
+    fn set_link_state(&mut self, state: titlebar::LinkState) {
+        // A tip shown says the new text.
+        if state != self.link_state || self.link_tip.is_some() {
+            self.link_state = state;
+            self.invalidate_screens();
+        }
+    }
+
+    /// The overview and the agent view draw again: something drawn over
+    /// them changed.
+    fn invalidate_screens(&mut self) {
+        self.overview.invalidate();
+        if let Some(agent) = &mut self.agent {
+            agent.invalidate();
+        }
+    }
+
     fn set_listening(&mut self, listening: bool) {
         self.overview.set_listening(listening);
         self.overview.invalidate();
@@ -3903,6 +3950,7 @@ impl App {
         self.overview = overview;
         self.screen.invalidate();
         self.link = "not paired \u{b7} paste a pairing URL below".into();
+        self.set_link_state(titlebar::LinkState::Failed);
         self.note = Some(if daemon {
             ("unpaired".into(), Role::Muted)
         } else {
@@ -4824,6 +4872,10 @@ impl App {
                 {
                     match target {
                         TitleTarget::Kebab => self.open_menu(),
+                        TitleTarget::Dot => {
+                            self.link_tip = Some(Instant::now() + titlebar::TIP_SHOWN);
+                            self.invalidate_screens();
+                        }
                         TitleTarget::Icon(source) => {
                             let anchor = bar.rect_of(&source).unwrap_or(bar.kebab.rect);
                             self.title_icon(source, anchor);
@@ -4832,6 +4884,10 @@ impl App {
                 }
             }
             return;
+        }
+        // The dot's tip goes at the next tap anywhere (2.1.4).
+        if touch.phase == TouchPhase::Started && self.link_tip.take().is_some() {
+            self.invalidate_screens();
         }
         if touch.phase == TouchPhase::Started
             && let Some((bar, _)) = self.title_bar()
@@ -5393,7 +5449,7 @@ impl App {
                 .note
                 .as_ref()
                 .map(|(t, r)| (t.clone(), theme().get(*r)));
-            o.set_status(vec![self.link.clone(), sound.clone()], note);
+            o.set_status(vec![sound.clone()], note);
             o.set_card(self.card.as_ref().map(|c| Panel {
                 lines: c.lines(),
                 confirm: c.asks().then_some(c.confirm_id),
@@ -5834,6 +5890,8 @@ impl MorphApp for App {
             #[cfg(not(target_os = "android"))]
             _mic: None,
             link: "starting\u{2026}".into(),
+            link_state: titlebar::LinkState::default(),
+            link_tip: None,
             sound: "waiting for the microphone\u{2026}".into(),
             paired: false,
             card: None,
@@ -5955,6 +6013,7 @@ impl MorphApp for App {
                     Some(name) => format!("connecting to {name}\u{2026}"),
                     None => "not paired \u{b7} paste a pairing URL below".into(),
                 };
+                app.link_state = titlebar::LinkState::at_start(app.paired);
                 let mut config = CompanionConfig::new(CLIENT);
                 config.device_name = app.device.clone();
                 config.voice = args.voice.clone();
@@ -6008,6 +6067,7 @@ impl MorphApp for App {
             Err(e) => {
                 log::error!("keys: {e}");
                 app.link = "no key storage".into();
+                app.link_state = titlebar::LinkState::Failed;
                 app.note = Some((e, Role::Warn));
             }
         }
@@ -6180,6 +6240,11 @@ impl MorphApp for App {
         self.run_camera(ctx);
         if let (Some(scan), Some(viewfinder)) = (self.scanner.running(), &mut self.viewfinder) {
             viewfinder.update(ctx, scan);
+        }
+        // The dot's tip, shown 3 s (the top bar status plan, 2.1.4).
+        if self.link_tip.is_some_and(|until| now >= until) {
+            self.link_tip = None;
+            self.invalidate_screens();
         }
         self.lay_out(ctx);
         // The drawer: never over the pairing window or Settings; moved on,
@@ -6397,7 +6462,7 @@ impl MorphApp for App {
         if shown == Shown::Agent
             && let Some((bar, _)) = self.title_bar()
         {
-            let x = bar.icons.first().map_or(bar.kebab.rect.x, |(_, r)| r.x);
+            let x = bar.left();
             if let Some(agent) = &mut self.agent {
                 agent.set_title_right(x);
             }
@@ -6435,6 +6500,16 @@ impl MorphApp for App {
                     theme().bg
                 };
                 bar.draw(&mut self.list, &draw, Some(&term), s, under);
+                if let (Some(dot), Some(_)) = (bar.dot, self.link_tip) {
+                    titlebar::draw_tip(
+                        &mut self.list,
+                        &draw,
+                        dot.rect,
+                        &self.link,
+                        self.layout.w,
+                        s,
+                    );
+                }
             }
             // Not over an expanded prompt card's overlay, which covers
             // the grid.
@@ -6814,6 +6889,10 @@ pub(crate) mod probe {
         /// the agent view's header text, the subagent it shows, and its
         /// flow's links to subagents, by child index.
         pub title_icons: Vec<(String, Rect)>,
+        /// The connection dot, its place and state, and the text its tip
+        /// shows while shown (the top bar status plan, 2.1).
+        pub title_dot: Option<(Rect, crate::titlebar::LinkState)>,
+        pub link_tip: Option<String>,
         pub menu_rects: Vec<Rect>,
         pub agent_title: Option<String>,
         pub agent_child: Option<String>,
@@ -7041,6 +7120,11 @@ pub(crate) mod probe {
                 .title_bar()
                 .map(|(bar, _)| bar.icons.iter().map(|(i, r)| (i.id(), *r)).collect())
                 .unwrap_or_default(),
+            title_dot: app
+                .title_bar()
+                .and_then(|(bar, _)| bar.dot)
+                .map(|d| (d.rect, d.state)),
+            link_tip: app.link_tip.map(|_| app.link.clone()),
             menu_rects: (0..app.menu.items().len())
                 .filter_map(|i| app.menu.item_rect(i))
                 .collect(),
