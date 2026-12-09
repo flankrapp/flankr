@@ -1022,24 +1022,45 @@ fn numbers_named(body: &str) -> Vec<u32> {
 
 /// Whether an amendment answers every item: its subject names the open
 /// questions as answered, settled or approved, or gives the owner's
-/// answers (`answers:`, `owner's answers`); or its
-/// body says it answered the open questions.
+/// answers (`answers:`, `owner's answers`) or the recommended ones; or
+/// its body says it answered the open questions, or says they are
+/// answered, settled or approved (the plan questions plan's 2026-12-08
+/// 19:16 EST amendment, narrowed in `CHANGES.md`). A heuristic over the
+/// words plans use: other wordings are missed.
 fn answers_all(subject: &str, body: &str) -> bool {
     let s = subject.to_ascii_lowercase();
     // `the owner's answers: …`; not any `answers` (a subject such as
     // "autocontinue only answers the agent's question" answers nothing).
-    let words = s.contains("answers:") || s.contains("owner's answers");
-    (s.contains("open questions")
-        && ["answered", "settled", "approved"]
-            .iter()
-            .any(|w| s.contains(w)))
-        || words
-        || body
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-            .contains("answered the open questions")
+    let words = s.contains("answers:")
+        || s.contains("owner's answers")
+        || s.contains("recommended answers");
+    let settled = |t: &str| {
+        t.contains("open questions")
+            && ["answered", "settled", "approved"]
+                .iter()
+                .any(|w| t.contains(w))
+    };
+    let body = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    settled(&s) || words || body.contains("answered the open questions") || said_settled(&body)
+}
+
+/// Whether `body` (on one line, lower case) says the open questions are
+/// answered, settled or approved: `open questions` followed by the word,
+/// with only `are`, `were`, `have`, `been`, `all` or `now` between
+/// ("open questions are settled as recommended"; "are not settled"
+/// answers nothing).
+fn said_settled(body: &str) -> bool {
+    body.match_indices("open questions").any(|(at, m)| {
+        body[at + m.len()..]
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .find(|w| !["are", "were", "have", "been", "all", "now"].contains(w))
+            .is_some_and(|w| ["answered", "settled", "approved"].contains(&w))
+    })
 }
 
 /// A plan's open questions, from its whole text (for the plan policy's
@@ -1235,6 +1256,30 @@ mod tests {
             "---\ntitle: X\n---\n## Open questions\n\n1. **A.** B?\n2. C?\n\n## Amendment \u{2014} 2026-11-12 21:58 EST: notes\n\nThe owner answered the open questions today.\n",
         );
         assert_eq!(p.questions.unwrap().open(), 0);
+        // The 2026-12-08 19:16 EST amendment's wordings: a subject with
+        // the recommended answers; a body sentence calling them settled;
+        // and one saying they are not, which answers nothing.
+        let with = |heading: &str, body: &str| {
+            plan(&format!(
+                "---\ntitle: X\n---\n## Open questions\n\n1. **A.** B?\n2. C?\n\n## Amendment \u{2014} 2026-12-07 21:15 EST: {heading}\n\n{body}\n"
+            ))
+            .questions
+            .unwrap()
+            .open()
+        };
+        assert_eq!(
+            with("approved with the recommended answers", "Approved."),
+            0
+        );
+        assert_eq!(
+            with(
+                "approved",
+                "The owner approved it. Section 6's open questions are\nsettled as recommended, so nothing changes:"
+            ),
+            0
+        );
+        assert_eq!(with("notes", "The open questions are not settled yet."), 2);
+        assert_eq!(with("notes", "Open question 2 is settled."), 1);
         let p = plan("---\ntitle: X\n---\n## Open questions\n\n1. **A.** B?\n2. C?\n");
         assert_eq!(p.questions.as_ref().unwrap().open(), 2);
         assert_eq!(plan_json(&p, false)["open_questions"], 2);

@@ -535,3 +535,11 @@ These changes came before the program had version numbers.
 - `flankr tasks` counts a plan as active while an agent linked to it is
   working or was active in the last three days, not only when the plan
   itself changed.
+
+## 0.12.14 — 2026-12-08
+
+**Fixed**
+- A plan whose amendment approved it "with the recommended answers", or
+  says its "open questions are settled", no longer shows its open
+  questions as still open in `flankr tasks`, the plans list and on the
+  phones. This is a match on common wordings and may miss others.
