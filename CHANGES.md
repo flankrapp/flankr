@@ -6229,3 +6229,20 @@ amendment, item 2, as narrowed at 19:17 EST above. Small departure
 - "The open questions (see below) are not settled" still answers
   nothing.
 - Shipped as the daemon 0.12.17.
+
+## 2026-12-08 20:32 EST — the voice setting and tasks CLI work on this branch without its tags
+
+Plans: `docs/design/20261207_02_VOICE_SETTING_AND_SHARED_MODELS_PLAN.md`,
+`docs/design/20261207_01_TASKS_CLI_AND_MESSAGE_TIMES_PLAN.md`, and the
+amendments of 2026-12-08 to
+`docs/design/20261116_02_ACTIVE_TASKS_CARDS_AND_PROJECT_HISTORY_PLAN.md`
+and `docs/design/20261113_02_PLAN_QUESTIONS_PLAN.md`, with their work. As
+in the entries of 2026-12-07 02:14 and 14:47 EST, these commits are
+applied from the commits that first released them on another branch,
+whose tags (`flankr-audio-v0.6.0` to `flankr-audio-v0.6.2`,
+`flankr-app-v0.8.15` to `flankr-app-v0.8.21`, `libflankr_proto-v0.5.19`,
+`flankr-companion-v0.8.21` and `v0.12.9` to `v0.12.19`) are not moved,
+so the commits here carry no tags, with the same versions and the same
+`VERSIONS.md`, `UPDATES.md` and `apps/UPDATES.md` entries. The app's
+0.8.15 takes libmorph 0.13.3 (libmobile 0.5.11, with the QR reader on
+libtextcode 0.1.0) and libmorph-build 0.5.9 with its features unchanged.
