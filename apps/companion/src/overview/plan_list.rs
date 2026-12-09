@@ -50,7 +50,7 @@ use std::time::Duration;
 use flankr_companion::policy::{
     CardActivity, CardPlace, PLAN_FRESH_SECS, PlanGroup, PlanPlacement, PlanQuestion,
     PolicyAgentLink, PolicyDecision, PolicyOverview, PolicyPlanGroup, PolicyShown, ProjectGroup,
-    SUBAGENT_RECENT_SECS, SpecPrompt, SubagentRow, card_place, has_allocated_session, in_project,
+    SUBAGENT_RECENT_SECS, SpecPrompt, SubagentRow, card_place, has_allocated_session,
     order_projects, policy_shown, shown_plans, spec_in_progress, spec_prompt_recipient,
     subagent_rows,
 };
@@ -794,9 +794,59 @@ impl PlanList {
                         .collect(),
                     ..o.clone()
                 };
-                shown.by_project(&self.agents, order)
+                let mut projects = shown.by_project(&self.agents, order);
+                self.home_unlinked(&mut projects);
+                projects
             }
             _ => PolicyOverview::default().by_project(&self.agents, order),
+        }
+    }
+
+    /// Moves each agent on no plan whose folder lies in an active named
+    /// project (the deepest, [`Self::home_root`]) from Not on a plan to
+    /// that project, as a plan-less group at its end (plan 20261116_02,
+    /// the 2026-12-08 19:42 EST amendment, item 2). Not on a plan goes
+    /// when it is left empty.
+    fn home_unlinked(&self, projects: &mut Vec<ProjectGroup>) {
+        let wall = self.wall();
+        let Some(rest_at) = projects.iter().position(|p| p.project.is_none()) else {
+            return;
+        };
+        let active: Vec<Option<String>> = projects
+            .iter()
+            .map(|p| {
+                let root = p.project.as_ref()?.root.clone();
+                self.project_score(p, wall)
+                    .is_some_and(|t| tasks::active(t, wall))
+                    .then_some(root)
+            })
+            .collect();
+        let mut moved: Vec<(usize, (AgentInfo, Option<PolicyAgentLink>))> = Vec::new();
+        for g in &mut projects[rest_at].plans {
+            let mut kept = Vec::new();
+            for (a, link) in g.agents.drain(..) {
+                let to = self
+                    .home_root(&a)
+                    .and_then(|root| active.iter().position(|r| r.as_deref() == Some(root)));
+                match to {
+                    Some(i) => moved.push((i, (a, link))),
+                    None => kept.push((a, link)),
+                }
+            }
+            g.agents = kept;
+        }
+        for (i, pair) in moved {
+            let plans = &mut projects[i].plans;
+            match plans.last_mut().filter(|g| g.plan.is_none()) {
+                Some(g) => g.agents.push(pair),
+                None => plans.push(PlanGroup {
+                    plan: None,
+                    agents: vec![pair],
+                }),
+            }
+        }
+        if projects[rest_at].plans.iter().all(|g| g.agents.is_empty()) {
+            projects.remove(rest_at);
         }
     }
 
@@ -950,7 +1000,9 @@ impl PlanList {
             let mut plans: Vec<&PlanGroup> = project.plans.iter().collect();
             plans.sort_by_key(|g| !self.plan_built(g));
             for g in plans {
-                if g.plan.is_none() && g.agents.is_empty() {
+                if g.plan.is_none() && (g.agents.is_empty() || project.project.is_some()) {
+                    // A named project's agents on no plan come after its
+                    // goal cards, below.
                     continue;
                 }
                 if let Some(p) = &g.plan {
@@ -1001,10 +1053,23 @@ impl PlanList {
                     units.push((key, self.session_activity(agent, link.as_ref())));
                 }
             }
+            // A named project's agents on no plan (the 2026-12-08 19:42 EST
+            // amendment, item 2): each with its goal on its own card.
+            let unlinked: Vec<&(AgentInfo, Option<PolicyAgentLink>)> = match &project.project {
+                Some(_) => project
+                    .plans
+                    .iter()
+                    .filter(|g| g.plan.is_none())
+                    .flat_map(|g| g.agents.iter())
+                    .collect(),
+                None => Vec::new(),
+            };
             // The project's goal cards, after its plans.
             if let Some(pr) = &project.project {
                 for (a, goal) in &goals {
-                    if goal_home(a).as_deref() == Some(pr.root.as_str()) {
+                    if goal_home(a).as_deref() == Some(pr.root.as_str())
+                        && !unlinked.iter().any(|(u, _)| u.pane_id == a.pane_id)
+                    {
                         let key = format!("goal:{}", a.pane_id);
                         let card = self.card(&key, || {
                             let inner = self.inner(w);
@@ -1017,6 +1082,16 @@ impl PlanList {
                         units.push((key, self.session_activity(a, None)));
                     }
                 }
+            }
+            for (agent, link) in unlinked {
+                let key = format!("session:{}", agent.pane_id);
+                let goal = goals
+                    .iter()
+                    .find(|(a, _)| a.pane_id == agent.pane_id)
+                    .map(|(_, goal)| goal.as_str());
+                let card = self.card(&key, || self.session_card(agent, link.as_ref(), goal, w));
+                cards.push((key.clone(), card));
+                units.push((key, self.session_activity(agent, link.as_ref())));
             }
             placed.push((
                 heading,
@@ -2613,15 +2688,30 @@ impl PlanList {
 
     /// The project `a` works in: the deepest project root that holds its
     /// folder (plan 20261116_02, the 2026-12-08 19:24 EST amendment, item
-    /// 5), so an agent in a worktree that is a project of its own counts
+    /// 5, with 19:42 EST's item 1), so an agent in a worktree that is a project of its own counts
     /// for it, not for the repository around it.
     fn home_root(&self, a: &AgentInfo) -> Option<&str> {
+        // Its folder: its herdr worktree, else its cwd (the 2026-12-08
+        // 19:42 EST amendment, item 1).
+        let folder = a
+            .worktree
+            .as_ref()
+            .map(|w| w.path.as_str())
+            .filter(|p| !p.is_empty())
+            .or(a.cwd.as_deref())?;
+        let inside = |root: &str| {
+            let root = root.trim_end_matches('/');
+            folder == root
+                || folder
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
         self.overview
             .iter()
             .flat_map(|o| o.plans.iter())
             .filter_map(|p| p.project.as_ref())
             .map(|p| p.root.as_str())
-            .filter(|root| !root.is_empty() && in_project(a, root))
+            .filter(|root| !root.is_empty() && inside(root))
             .max_by_key(|root| root.trim_end_matches('/').len())
     }
 
@@ -5104,6 +5194,63 @@ mod tests {
             .map(|r| r.as_str().unwrap())
             .collect();
         assert_eq!(roots, order, "{:?}", l.order);
+    }
+
+    /// Plan 20261116_02, the 2026-12-08 19:42 EST amendment: an agent on
+    /// no plan, started in the main checkout and working in a worktree
+    /// that is a project of its own, is under that project after its
+    /// plans; Not on a plan keeps only the agents in no listed project,
+    /// and goes when none is left.
+    #[test]
+    fn an_unlinked_agent_is_under_its_worktrees_project() {
+        let mut l = list();
+        let mut o = overview();
+        o.plans.push(
+            serde_json::from_value(plan_row(
+                "DESK",
+                "/r/flankr/.claude/worktrees/desk",
+                "Draft",
+                Some("2026-11-14T19:00:00Z"),
+            ))
+            .unwrap(),
+        );
+        let mut agents = l.agents.clone();
+        agents.push(agent(
+            "d1",
+            json!({"cwd": "/r/flankr", "last_activity": "2026-11-14T20:00:00Z",
+                   "worktree": {"path": "/r/flankr/.claude/worktrees/desk", "branch": "desk"}}),
+        ));
+        l.set_agents(&agents);
+        l.set_overview(Some(o.clone()), Grouping::ByPlan);
+        let at = |l: &PlanList, k: &str| l.order.iter().position(|x| x == k);
+        let desk = at(&l, "project:/r/flankr/.claude/worktrees/desk").expect("listed");
+        let d1 = at(&l, "session:d1").expect("shown");
+        let plan = l.order.iter().position(|k| k.contains("DESK")).unwrap();
+        // Active cards first, then compact ones (2.4 item 4): the session,
+        // then the plan with no agent.
+        assert!(desk < d1 && d1 < plan, "{:?}", l.order);
+        // p3, in no folder, stays in Not on a plan.
+        let rest = at(&l, "rest").expect("p3 is on no plan");
+        assert!(d1 < rest && rest < at(&l, "session:p3").unwrap());
+        check_layout(&l);
+        // p3 in flankr's folder: Not on a plan goes.
+        let i = agents.iter().position(|a| a.pane_id == "p3").unwrap();
+        agents[i].cwd = Some("/r/flankr/src".into());
+        l.set_agents(&agents);
+        l.tick(RESORT_AFTER);
+        assert_eq!(at(&l, "rest"), None, "{:?}", l.order);
+        let flankr = at(&l, "project:/r/flankr").unwrap();
+        let p3 = at(&l, "session:p3").unwrap();
+        // Under flankr: after its heading, before the next project's.
+        let next = l
+            .order
+            .iter()
+            .enumerate()
+            .skip(flankr + 1)
+            .find(|(_, k)| k.starts_with("project:"))
+            .map_or(l.order.len(), |(i, _)| i);
+        assert!(flankr < p3 && p3 < next, "{:?}", l.order);
+        check_layout(&l);
     }
 
     /// The plan keys of the cards, in order.

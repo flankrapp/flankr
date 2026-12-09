@@ -686,3 +686,11 @@ These changes came before the app had version numbers.
 - A worktree with plans of its own, such as a long-lived branch, shows
   in Active tasks as its own project, named by its folder, with those
   plans. Its agents count for it, not for the project around it.
+
+## 0.8.20 — 2026-12-08
+
+**Changed**
+- An agent on no plan is shown under the project it works in, after its
+  plans, instead of under Not on a plan. An agent working in a worktree
+  that is its own project is shown under that project. Not on a plan
+  keeps only the agents outside every listed project.
