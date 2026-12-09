@@ -509,3 +509,49 @@ agent/Claude small text in yellow".
    the yellow the app already uses for an agent waiting on the owner,
    with no buttons, no badge and no sound. Its tap opens the agent, as
    before. The Asked row (the 08:04 EST amendment, item 1) is unchanged.
+
+## Amendment — 2026-12-08 19:24 EST: a worktree with plans of its own is its own project
+
+The owner asked for this on 2026-12-08 ("flankr-desktop isn't named as
+a project at all and we're working on open plans in it") and approved
+it ("yes"). A long-lived worktree's branch can carry plans that never
+reach the main checkout; under plan 20261112_02's decision 2.8 item 2
+they were read from nowhere, so neither Active tasks nor `flankr tasks`
+listed them, and the worktree's agents counted for the main project.
+This amendment adds to 2.3 and 2.4, and replaces 20261112_02's 2.8
+item 2 where a worktree has plans of its own; its decisions are still
+judged against the main checkout's plans, as 2.8 item 2 says.
+
+1. **A worktree with plans of its own is a project.** A worktree of a
+   project (one `git worktree list --porcelain` names, past the first
+   entry) whose `docs/design/` has plans whose file names the main
+   checkout's `docs/design/` lacks is its own project: its root is the
+   worktree's folder, its name the folder's last component (for
+   example `flankr-desktop`).
+2. **Its plans.** That project lists the plans missing from the main
+   checkout, read from the worktree, with 2.3's rules. A pane in the
+   worktree is linked (20261112_03, 2.2 item 2) against those plans as
+   well as the main checkout's; a link to one of them puts the pane
+   under the worktree's project.
+3. **Plans in both stay with the main project**, read from the main
+   checkout, as now. A plan whose worktree copy has newer amendments
+   still shows the main checkout's copy; that is left for a later
+   change.
+4. **Other worktrees.** A worktree with no plans of its own stays part
+   of its main project, as now.
+5. **An agent's project is the deepest root that holds its folder.**
+   An agent working in `/src/flankr/.claude/worktrees/flankr-desktop`
+   counts for `flankr-desktop`, not for `flankr`, when both are
+   projects. The daemon's `tasks.list` (plan 20261207_01, 2.3) and the
+   app's project score (the 2026-12-07 08:54 EST amendment) use the
+   same rule, so their orders still agree.
+6. **Versions.** The daemon goes from 0.12.14 to 0.12.15 (patch, held):
+   the policy reads a worktree's own plans, and `tasks.list` uses item
+   5. The app goes from 0.8.18 to 0.8.19 (patch, held) for item 5. The
+   shared order fixture (`tests/fixtures/tasks_order.json`) gains a
+   worktree project inside another project's root.
+
+**Done when:** on the Mac mini, `flankr tasks` lists `flankr-desktop`
+with its own plans and agents, and `flankr` without them; and Active
+tasks on the MacBook shows `flankr-desktop` as a project, in the same
+order.
