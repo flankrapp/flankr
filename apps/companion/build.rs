@@ -13,6 +13,15 @@ const SERVICE_REASON: &str = "Keeps the encrypted link to the user's own flankr 
      while the app is in the background, so that coding agents' questions, approvals and \
      finished turns reach the phone.";
 
+/// The Android library's name: `COMPANION_LIB_NAME`, else `companion`.
+fn lib_name() -> String {
+    println!("cargo:rerun-if-env-changed=COMPANION_LIB_NAME");
+    std::env::var("COMPANION_LIB_NAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "companion".to_string())
+}
+
 fn main() {
     copy();
     themes();
@@ -26,7 +35,10 @@ fn main() {
         // `flankr://<host>:<port>/pair#<pairing string>` links open the app
         // and pair it (libmorph-build 0.2.2).
         .url_scheme("flankr")
-        .lib_name("companion")
+        // The library Android loads: `companion`, or with
+        // `COMPANION_LIB_NAME` that of a package that links this one and
+        // gives its own `android_main` (plan 20261208_02, decision 2).
+        .lib_name(&lib_name())
         // libmorph asks for it after init once the manifest declares it.
         .permission("android.permission.RECORD_AUDIO")
         // The link to flankr, over Tailscale or the LAN.

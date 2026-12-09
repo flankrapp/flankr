@@ -72,6 +72,7 @@ pub mod controls;
 pub mod drawer;
 #[cfg(all(test, not(target_os = "android")))]
 mod drawer_tests;
+pub mod ext;
 pub mod keys;
 pub mod markdown_view;
 pub mod memory;
@@ -6659,9 +6660,26 @@ impl App {
     }
 }
 
-#[cfg(target_os = "android")]
+/// Starts the app on the desktop. `src/main.rs` calls it, and so does a
+/// binary that registers device halves with [`ext::extend`] first (plan
+/// 20261208_02_PLUGIN_EXTENSION_POINTS_PLAN, decision 2).
+#[cfg(not(target_os = "android"))]
+pub fn run() -> Result<(), libmorph::MorphError> {
+    libmorph::run::<App>()
+}
+
+/// Android's entry with the `android-entry` feature, a default one. A
+/// library that links this crate without it registers its device halves
+/// with [`ext::extend`] and calls [`android_run`] from its own.
+#[cfg(all(target_os = "android", feature = "android-entry"))]
 #[unsafe(no_mangle)]
 fn android_main(app: libmorph::AndroidApp) {
+    android_run(app);
+}
+
+/// Starts the app on Android, from an `android_main`.
+#[cfg(target_os = "android")]
+pub fn android_run(app: libmorph::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)

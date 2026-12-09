@@ -2,7 +2,11 @@
 # Build the companion app (apps/companion) for Android, and optionally
 # install and launch it. Modelled on libvoicexn's scripts/android.sh (v0.2.0).
 #
-#   scripts/android.sh [--install] [-- <extra cargo args>]
+#   scripts/android.sh [--install] [--package <name>] [-- <extra cargo args>]
+#
+# --package builds another package's library in place of companion's, one
+# that links companion without its `android-entry` feature and gives its
+# own `android_main`; the APK loads it by its library name.
 #
 # Two stages: cargo builds the .so (build.rs writes the whole Gradle project
 # through libmorph-build), then gradle packages it. arm64-v8a only; the
@@ -18,10 +22,13 @@
 set -euo pipefail
 
 INSTALL=0
+PACKAGE=companion
 CARGO_EXTRA=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install) INSTALL=1; shift ;;
+        --package) [[ $# -ge 2 ]] || { echo "--package needs a name" >&2; exit 2; }
+                   PACKAGE="$2"; shift 2 ;;
         --) shift; CARGO_EXTRA=("$@"); break ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -61,8 +68,9 @@ export AR_aarch64_linux_android="$LLVM/llvm-ar"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 cd "$WORKSPACE"
-echo "==> cargo build ($TARGET, release)"
-cargo build --manifest-path "$WORKSPACE/Cargo.toml" -p companion --lib --release --target "$TARGET" ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"}
+export COMPANION_LIB_NAME="${PACKAGE//-/_}"
+echo "==> cargo build -p $PACKAGE ($TARGET, release)"
+cargo build --manifest-path "$WORKSPACE/Cargo.toml" -p "$PACKAGE" --lib --release --target "$TARGET" ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"}
 
 PROJECT="$WORKSPACE/target/$TARGET/release/gradle/companion"
 echo "==> gradle assembleDebug ($PROJECT)"

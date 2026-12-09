@@ -9,6 +9,13 @@ description = "flankr's companion app: a libmorph window on the desktop and on A
 # Started as a copy of libvoicexn's examples/voicexn at v0.2.0
 # (32b8032082997a34190b458f79716d998a0d850a); plan 20261022_04, decision 8.
 
+[features]
+default = ["android-entry"]
+# Android's `android_main`. A package that links this crate with its
+# default features off gives its own, which calls `companion::android_run`
+# after registering device halves (plan 20261208_02, decision 2).
+android-entry = []
+
 [lib]
 name = "companion"
 crate-type = ["cdylib", "rlib"]

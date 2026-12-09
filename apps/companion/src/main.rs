@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    match libmorph::run::<companion::App>() {
+    match companion::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e}");

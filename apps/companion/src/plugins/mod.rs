@@ -329,12 +329,17 @@ impl Plugins {
         }
     }
 
-    /// The app's built-in device halves.
+    /// The app's built-in device halves, then those registered with
+    /// [`crate::ext::extend`].
     pub fn builtin() -> Self {
-        Plugins::new(vec![
+        let builtin: Vec<Box<dyn DevicePlugin>> = vec![
             Box::new(planning::Planning::new()),
             Box::new(policy::Policy::new()),
-        ])
+        ];
+        Plugins::new(crate::ext::with_extensions(
+            builtin,
+            &crate::ext::registered(),
+        ))
     }
 
     /// The active plugins' line for `pane_id`'s Finished card, if one has
@@ -812,6 +817,36 @@ pub(crate) mod tests {
             info(B, "0.1.2", true, "agent"),
         ]);
         (p, a, b)
+    }
+
+    #[test]
+    fn extensions_come_after_the_builtin_halves_and_a_second_half_is_left_out() {
+        fn extra(r: &mut crate::ext::Registry) {
+            r.plugin(Box::new(Recorder {
+                ns: B,
+                seen: Rc::default(),
+            }));
+        }
+        fn clash(r: &mut crate::ext::Registry) {
+            r.plugin(Box::new(Recorder {
+                ns: "dev.flankr.plugins.planning",
+                seen: Rc::default(),
+            }));
+        }
+        let builtin: Vec<Box<dyn DevicePlugin>> = vec![
+            Box::new(planning::Planning::new()),
+            Box::new(policy::Policy::new()),
+        ];
+        let halves = crate::ext::with_extensions(builtin, &[extra, clash]);
+        let names: Vec<&str> = halves.iter().map(|h| h.ns()).collect();
+        assert_eq!(
+            names,
+            [
+                "dev.flankr.plugins.planning",
+                "dev.flankr.plugins.policy",
+                B
+            ]
+        );
     }
 
     #[test]
