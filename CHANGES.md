@@ -6283,3 +6283,20 @@ by the owner. Plugins can be built in crates of their own:
   can ask for the built-in preview.
 
 Nothing the user or the person running `flankr` sees changes.
+
+## 2026-12-09 13:41 EST — the top bar status plan, small departures in steps 1 and 2
+
+Plan: `docs/design/20261207_03_TOP_BAR_STATUS_PLAN.md`.
+
+- Step 1, the dot's text on a tap: the app has no tooltip style, so it is
+  a small rounded box in the card colour with 15 pt text, under the dot
+  and kept on the screen, shown for 3 seconds or until the next touch.
+- Step 1, pairing: "amber while pairing" and "red when a pairing failed"
+  change the dot only while the link is down, so pairing another remote
+  while connected leaves it green.
+- Step 1, the dot is not counted in the title bar's `MAX_ICONS`.
+- Step 2, the pairing screen: its second status line, which showed the
+  old sound text, now shows the voice line's text or nothing. The
+  pairing screen is otherwise outside the plan.
+- Step 2, the version bump: in step 2's commit only, shared with step 1
+  as FLANKR RULE 1.4 allows for changes landed together.
