@@ -16,12 +16,14 @@
 # A remote must be the same OS and CPU as this machine.
 #
 # Environment: CARGO_TARGET_DIR (default target-main), HERDR_SRC (default
-# external/herdr).
+# external/herdr), FLANKR_PACKAGE (default flankr): the package whose
+# `flankr` binary is built, such as one that registers plugins first.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$root/target-main}
 bin=$target/release/flankr
+package=${FLANKR_PACKAGE:-flankr}
 local_install='' build=1 remotes='' restart='' features='' no_default_features=''
 
 while [ $# -gt 0 ]; do
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
                     features="${features:+$features,}$2"; shift ;;
         --no-default-features) no_default_features=1 ;;
         --restart) restart=1 ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -49,14 +51,14 @@ if [ -n "$build" ]; then
         export CARGO_INCREMENTAL=0
         if [ -n "$no_default_features" ]; then
             if [ -n "$features" ]; then
-                cargo build --release -p flankr --no-default-features --features "$features"
+                cargo build --release -p "$package" --bin flankr --no-default-features --features "$features"
             else
-                cargo build --release -p flankr --no-default-features
+                cargo build --release -p "$package" --bin flankr --no-default-features
             fi
         elif [ -n "$features" ]; then
-            cargo build --release -p flankr --features "$features"
+            cargo build --release -p "$package" --bin flankr --features "$features"
         else
-            cargo build --release -p flankr
+            cargo build --release -p "$package" --bin flankr
         fi
     )
 fi
