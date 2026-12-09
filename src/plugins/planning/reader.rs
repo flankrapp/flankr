@@ -1050,13 +1050,29 @@ fn answers_all(subject: &str, body: &str) -> bool {
 
 /// Whether `body` (on one line, lower case) says the open questions are
 /// answered, settled or approved: `open questions` followed by the word,
-/// with only `are`, `were`, `have`, `been`, `all` or `now` between
-/// ("open questions are settled as recommended"; "are not settled"
-/// answers nothing).
+/// with only `are`, `were`, `have`, `been`, `all` or `now` between, a
+/// parenthesis and Markdown's marks skipped ("open questions are settled
+/// as recommended"; "**Open questions** (section 5), settled as
+/// recommended"; "are not settled" answers nothing).
 fn said_settled(body: &str) -> bool {
     body.match_indices("open questions").any(|(at, m)| {
-        body[at + m.len()..]
-            .split(|c: char| !c.is_ascii_alphanumeric())
+        let mut depth = 0usize;
+        let rest: String = body[at + m.len()..]
+            .chars()
+            .take(400)
+            .filter(|&c| match c {
+                '(' => {
+                    depth += 1;
+                    false
+                }
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    false
+                }
+                _ => depth == 0,
+            })
+            .collect();
+        rest.split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|w| !w.is_empty())
             .find(|w| !["are", "were", "have", "been", "all", "now"].contains(w))
             .is_some_and(|w| ["answered", "settled", "approved"].contains(&w))
@@ -1280,6 +1296,18 @@ mod tests {
         );
         assert_eq!(with("notes", "The open questions are not settled yet."), 2);
         assert_eq!(with("notes", "Open question 2 is settled."), 1);
+        // The tasks CLI plan's 01:57 EST amendment, item 5.
+        assert_eq!(
+            with(
+                "approved, with only active projects shown",
+                "5. **Open questions** (section 5), settled as recommended: no\n   `--follow`."
+            ),
+            0
+        );
+        assert_eq!(
+            with("notes", "The open questions (see below) are not settled."),
+            2
+        );
         let p = plan("---\ntitle: X\n---\n## Open questions\n\n1. **A.** B?\n2. C?\n");
         assert_eq!(p.questions.as_ref().unwrap().open(), 2);
         assert_eq!(plan_json(&p, false)["open_questions"], 2);

@@ -558,3 +558,10 @@ These changes came before the program had version numbers.
 - A worktree with plans of its own shows as its own project even when
   no agent pane sits in its folder: reading a project's plans now reads
   each of its worktrees' own plans too.
+
+## 0.12.17 — 2026-12-08
+
+**Fixed**
+- An amendment that says "**Open questions** (section 5), settled as
+  recommended" now counts as answering them: the match skips a
+  parenthesis and bold marks. It is still a match on wording.
