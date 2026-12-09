@@ -917,13 +917,7 @@ impl PlanList {
         // Each goal row goes under the project its agent's folder lies in,
         // else under its agent in Not on a plan (2.1 item 2).
         let goals = self.goal_agents(&projects);
-        let goal_home = |a: &AgentInfo| {
-            projects
-                .iter()
-                .filter_map(|p| p.project.as_ref())
-                .find(|p| !p.root.is_empty() && in_project(a, &p.root))
-                .map(|p| p.root.clone())
-        };
+        let goal_home = |a: &AgentInfo| self.home_root(a).map(str::to_string);
         let homed: HashSet<String> = goals
             .iter()
             .filter(|(a, _)| goal_home(a).is_some())
@@ -2601,7 +2595,7 @@ impl PlanList {
             .chain(
                 self.agents
                     .iter()
-                    .filter(|a| !root.is_empty() && in_project(a, root)),
+                    .filter(|a| !root.is_empty() && self.home_root(a) == Some(root)),
             )
             .filter(|a| a.agent != "shell");
         for a in sessions {
@@ -2615,6 +2609,20 @@ impl PlanList {
             signals.extend(self.plan_signals(g));
         }
         tasks::score(&signals).map(|(score, _)| score)
+    }
+
+    /// The project `a` works in: the deepest project root that holds its
+    /// folder (plan 20261116_02, the 2026-12-08 19:24 EST amendment, item
+    /// 5), so an agent in a worktree that is a project of its own counts
+    /// for it, not for the repository around it.
+    fn home_root(&self, a: &AgentInfo) -> Option<&str> {
+        self.overview
+            .iter()
+            .flat_map(|o| o.plans.iter())
+            .filter_map(|p| p.project.as_ref())
+            .map(|p| p.root.as_str())
+            .filter(|root| !root.is_empty() && in_project(a, root))
+            .max_by_key(|root| root.trim_end_matches('/').len())
     }
 
     /// A plan card's own signals (plan 20261207_01, the 01:57 EST

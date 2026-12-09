@@ -1,6 +1,6 @@
 [package]
 name = "companion"
-version = "0.8.18"
+version = "0.8.19"
 edition = "2024"
 publish = false
 license = "Apache-2.0"

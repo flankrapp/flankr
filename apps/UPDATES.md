@@ -679,3 +679,10 @@ These changes came before the app had version numbers.
 **Fixed**
 - Idle agents no longer show activity from when nothing was said: times
   come from their last message.
+
+## 0.8.19 — 2026-12-08
+
+**Changed**
+- A worktree with plans of its own, such as a long-lived branch, shows
+  in Active tasks as its own project, named by its folder, with those
+  plans. Its agents count for it, not for the project around it.
