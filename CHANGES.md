@@ -6213,3 +6213,19 @@ amendment, item 2. Small departure (Rule 1.7):
   sentence above answer nothing. The subject rule (`recommended
   answers`) is as the amendment says.
 - Shipped as the daemon 0.12.14.
+
+## 2026-12-08 19:40 EST — the open questions' wording: a parenthesis and Markdown skipped
+
+Plan: the plan questions plan (20261113_02), its 2026-12-08 19:16 EST
+amendment, item 2, as narrowed at 19:17 EST above. Small departure
+(Rule 1.7), within the amendment's note that the match is a heuristic:
+
+- Between `open questions` and `answered`, `settled` or `approved`, a
+  parenthesis and Markdown's marks are skipped as well as `are`,
+  `were`, `have`, `been`, `all` and `now`. The tasks CLI plan's
+  01:57 EST amendment, item 5, "**Open questions** (section 5),
+  settled as recommended", was not recognised, and its card showed
+  four open questions.
+- "The open questions (see below) are not settled" still answers
+  nothing.
+- Shipped as the daemon 0.12.17.
